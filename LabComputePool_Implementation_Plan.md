@@ -2,7 +2,7 @@
 
 **Course:** SE-315 Cloud Computing · **Track A: Solutions for Cloud**
 **Basis:** `LabComputePool_Architecture.md` (decision records DR-1…DR-10) and the user-interaction walkthrough (`LabComputePool_User_Interaction_Plan.md`)
-**Status:** Build plan — decisions finalized; milestones, module contracts, states and tests.
+**Status:** Build plan — decisions finalized; milestones, module contracts, states, tests, and the $0 deployment.
 **Companions:** the architecture report says *why* the system is shaped this way; the walkthrough says *what using it feels like*; this document says *how it gets built* — where to start, module inputs/outputs, responsibilities, states, and the tests that prove each step.
 
 ---
@@ -14,6 +14,7 @@
 | I-DR1 | Build order | **Vertical slice first** (walking skeleton, then widen) |
 | I-DR2 | Repository | **Monorepo** with per-component CI |
 | I-DR3 | Retry semantics | **Retry only on machine failure** (lease lapse); exit ≠ 0 and timeout are terminal |
+| I-DR4 | Hosting | **Oracle Always Free VM** (2 OCPU / 12 GB) — whole central stack self-hosted for $0; data-on-campus (NFR-4) consciously relaxed |
 | — | Diagrams | Mermaid (renders on GitHub, stays editable as text) |
 
 ---
@@ -422,10 +423,120 @@ FR ownership follows the milestone table (§1.1): the module that retires an FR'
 | M4 | Registry storage/bandwidth on the server | digest-pinned allow-list keeps image set small; prune untagged |
 | M5 | NFR-1/NFR-2 miss under load | k6 early in M5, not the last week; DR-1 notes LISTEN/NOTIFY as the latency upgrade |
 | M5 | Pushgateway staleness masks a dead worker | `last_seen` alert rule (DR-10) |
+| M0 | Oracle reclaims the idle free-tier VM (sustained low CPU/net/mem ≈ 7 days) | healthchecks.io ping on `/health` + `last_seen` alert; restart drill; measured keepalive only if reclaim actually threatens |
+| M0 | Campus egress to the VM blocked or proxied | verify in week one; worker honors `HTTPS_PROXY`; fallback: campus host + Cloudflare Tunnel (I-DR4 alternative) |
+| any | Free-tier terms change again (halved once, June 2026) | compose stays portable to any Docker host; campus-host + tunnel is the standing plan B |
+| any | Single-VM SPOF (API + DB + registry together) | unchanged from the one-server design; nightly `pg_dump` + weekly offsite copy; VM rebuild scripted |
 
 ---
 
-## 9. Decision records
+## 9. Deployment & hosting — the $0 plan
+
+### I-DR4 — Where the central stack lives
+
+**Context:** The assignment budgeted ~USD 25/month for the server; the build must now run on **absolutely free tiers**. The central stack needs: always-on operation (NFR-3: 99 % of lab hours), inbound HTTPS for students and workers, and headroom for API + queue + registry + monitoring. Workers stay on the lab PCs — those machines already exist and need nothing new.
+
+| Option | Pros | Cons |
+|--------|------|------|
+| **Oracle Cloud Always Free VM (chosen)** | Genuinely always-free; even after the June 2026 cut it gives **2 ARM cores / 12 GB / 200 GB** — the only free VM that fits the *entire* stack in one place; real public IP with 443 inbound | Credit card required at signup (verification only, never charged); idle instances may be reclaimed; free-tier terms can change; **student data leaves campus** (NFR-4 relaxed) |
+| Campus host + Cloudflare Tunnel | $0, data stays on campus, zero inbound ports opened | Needs a department-approved always-on machine; Cloudflare becomes critical ingress; tunnel latency + third-party dependency |
+| GCP e2-micro + split services | Always-free compute | 1 shared vCPU / 1 GB cannot hold the stack → forced split (Neon DB, Grafana Cloud, ghcr.io); scale-to-zero can pause the queue DB; cramped for the API |
+
+**Decision: one Oracle Cloud Always Free Ampere A1 VM**, everything central self-hosted on it via compose.
+**Residual risk:** idle reclaim, ToS changes, data off campus — accepted consciously, logged in §8 and §9.5.
+
+### 9.1 The VM
+
+| Item | Value |
+|---|---|
+| Shape | `VM.Standard.A1.Flex` — **2 OCPU / 12 GB** (post-June-2026 Always Free allowance; the widely cited 4 OCPU / 24 GB is outdated) |
+| OS / arch | Ubuntu 24.04 LTS, **aarch64** — all base images below are multi-arch; the Go worker still ships as amd64 for lab PCs |
+| Disk | 200 GB Always Free block storage (boot volume) |
+| Region | Nearest to campus (e.g. Dubai / Mumbai) |
+| Signup cautions | Choose Free Tier; never enable the paid upgrade path; the card is verification only |
+| Lifetime risk | Idle reclaim — mitigated in §9.5 |
+
+### 9.2 What runs on it (one `deploy/compose.yml`)
+
+| Service | Image (arm64 ok) | Exposure | Volume / notes |
+|---|---|---|---|
+| `caddy` | `caddy:2` | **public 80/443 — the only open surface** | serves `dashboard/dist` (React build) with SPA fallback; `/api/*` → `api:3000`; `/registry/*` (basic auth) → `registry:5000`; `/grafana` (admin only); automatic Let's Encrypt |
+| `api` | built from `api/` (node:22-alpine) | internal:3000 | runs migrations on boot; secrets via `.env` |
+| `postgres` | `postgres:16-alpine` | internal:5432 | `pgdata` named volume; credentials via `.env` |
+| `registry` | `registry:2` | internal:5000, reached via Caddy | image storage volume; digest-pinned by API:ADMIN (M4) |
+| `pushgateway` | `prom/pushgateway` | internal:9091 | M5 |
+| `prometheus` | `prom/prometheus` | internal:9090 | M5; scrapes pushgateway + api `/metrics` |
+| `grafana` | `grafana/grafana` | internal:3000 via Caddy | M5; dashboards from `deploy/prometheus/` |
+
+**Resource budget:** api ≈ 0.4 GB · postgres ≈ 1 GB · caddy ≈ 0.05 GB · registry ≈ 0.1 GB · prometheus ≈ 0.75 GB · grafana ≈ 0.3 GB · pushgateway + OS ≈ 0.6 GB — roughly **3 GB of 12 GB used**. The 2 ARM cores handle 30 workers × ~6 claims/s (NFR-2) with order-of-magnitude headroom; nothing here needs a second VM.
+
+```mermaid
+flowchart LR
+    BR["Student browser"]
+    ADM["Admin browser"]
+    W["Worker agents - lab PCs x30<br/>outbound 443 only"]
+    subgraph vm["Oracle Always Free VM - 2 OCPU / 12 GB"]
+        CAD["Caddy - public 80/443"]
+        subgraph priv["compose network - internal only"]
+            API["api :3000"]
+            PG[("postgres :5432")]
+            REG["registry :5000"]
+            PUSH["pushgateway :9091"]
+            PROM["prometheus :9090"]
+            GRAF["grafana :3000"]
+        end
+    end
+    BR -->|"HTTPS"| CAD
+    ADM -->|"HTTPS"| CAD
+    CAD -->|"static dashboard"| BR
+    CAD -->|"/api"| API
+    CAD -->|"/registry basic auth"| REG
+    CAD -->|"/grafana admin only"| GRAF
+    W -->|"claim, heartbeat, events, complete"| CAD
+    W -->|"docker pull by digest"| CAD
+    W -->|"push metrics"| CAD
+    CAD -->|"/metrics-push"| PUSH
+    API --> PG
+    PUSH --> PROM
+    PROM --> GRAF
+```
+
+### 9.3 Networking, DNS, TLS
+
+- **Domain:** free DuckDNS subdomain (e.g. `labpool.duckdns.org`) → the VM's public IP; Caddy obtains and renews Let's Encrypt certificates automatically. No paid domain, no manual certs.
+- **Oracle security list / NSG:** ingress **80, 443** (Caddy) and **22** (SSH, key-only, restricted to team IPs); everything else dropped. The compose network is internal — postgres, registry and api have no published ports.
+- **Lab PCs:** outbound 443 only — NFR-6 unchanged. If the campus routes egress through a proxy, the Go worker honors `HTTPS_PROXY`; verifying unrestricted egress to the VM is on the M0 checklist (§1.2).
+- No VPN, no NAT-traversal product, no tunnel: the VM has a real public IP.
+
+### 9.4 Backups on a free tier
+
+- Nightly `pg_dump` (cron) to a second path on the boot volume.
+- Weekly offsite copy (dump + outputs index) pulled to a team member's machine via restic/rclone over SSH — free-tier storage is same-VM only, so VM loss means restore from that copy.
+- 30-day retention (FR-9) bounds disk use; 200 GB comfortably holds job archives (≤ 200 MB each), allow-listed images, and 30 days of logs.
+
+### 9.5 Keeping the free instance alive
+
+- Oracle may reclaim Always Free instances whose CPU/network/memory stay near zero for about a week. The stack's baseline (Prometheus scrapes, 30 workers heartbeating every 5 s, Grafana) is continuous but light.
+- Drill: free **healthchecks.io** ping from the API `/health` path plus the DR-10 `last_seen` alert — the team knows within minutes if the VM stops; restart/recreate via console or the rebuild script.
+- Add an artificial keepalive load only if reclaim is *observed* to threaten, never preemptively.
+
+### 9.6 Deliberately not paid for
+
+| Temptation | Instead | Why rejected |
+|---|---|---|
+| Vercel / Netlify for React | Caddy serves `dashboard/dist` | Static files need no platform; one less provider, no egress limits |
+| Neon / Supabase managed Postgres | Local `postgres:16` on the VM | Free tiers scale-to-zero / pause after inactivity — a paused queue database breaks claim latency (NFR-2); DR-1 wants queue and state in one store |
+| Grafana Cloud free tier | Self-hosted Prometheus + Grafana | The same-VM stack fits in RAM; Grafana Cloud remains the fallback if the VM ever grows cramped |
+| ghcr.io / Docker Hub | Self-hosted `registry:2` | Digest allow-listing and LAN-speed pulls without external bandwidth or rate limits |
+| Rented VM (~USD 25/month, the original budget) | Oracle Always Free | USD 0 — the entire point; risks shift from cash to availability (§8) |
+
+### 9.7 Cost reconciliation
+
+The assignment priced the pool at ~USD 125/term (server ~USD 100 + electricity ~USD 25). Under this plan the cash cost is **USD 0**: the server is a free-tier VM, lab machines and their power already exist, and all software is self-hosted open source. What is traded away: data residency (NFR-4 relaxed, I-DR4) and a dependency on Oracle's free-tier terms — both carried as risks in §8.
+
+---
+
+## 10. Decision records
 
 ### I-DR1 — Build order
 Context, options, tradeoff, decision: see §1. **Residual risk:** M0 scaffolding (hard-coded allow-list, dev token) is rewritten in M1/M4 — bounded by keeping it small.
@@ -443,3 +554,6 @@ Context, options, tradeoff, decision: see §2. **Residual risk:** CI runtime gro
 | Checkpoint-based resume | Best for long ML jobs | Out of scope (v1 has no job checkpoint protocol) |
 
 **Decision:** exit ≠ 0 and timeout are terminal; only lease lapse / worker death requeues, up to `max_attempts = 3`. **Residual risk:** non-idempotent jobs may still re-run after a requeue — documented in the walkthrough (DR-9).
+
+### I-DR4 — Hosting on a free tier
+Context, options, tradeoff, decision: see §9. **Residual risk:** idle reclaim and free-tier ToS changes — mitigated by the healthchecks.io drill and a compose stack portable to any Docker host; campus host + Cloudflare Tunnel is the standing fallback and also restores NFR-4 if the department approves an always-on machine.
