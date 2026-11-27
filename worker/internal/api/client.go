@@ -15,3 +15,261 @@
 // and entering job mode. It performs JSON (un)marshalling only — no retries of
 // its own. See worker/README.md for the claim-to-complete sequence.
 package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// JobSpec is the job granted by a successful claim (200).
+type JobSpec struct {
+	JobID          string    `json:"job_id"`
+	AttemptNo      int       `json:"attempt_no"`
+	Image          string    `json:"image"`
+	Command        []string  `json:"command"`
+	CPU            float64   `json:"cpu"`
+	MemoryMB       int       `json:"memory_mb"`
+	TimeoutS       int       `json:"timeout_s"`
+	LeaseExpiresAt time.Time `json:"lease_expires_at"`
+}
+
+// LogLine is one line of container output inside an events batch.
+type LogLine struct {
+	TS     time.Time `json:"ts"`
+	Stream string    `json:"stream"` // "stdout" | "stderr"
+	Text   string    `json:"text"`
+}
+
+// Result is the terminal report for an attempt posted to complete.
+type Result struct {
+	AttemptNo int  `json:"attempt_no"`
+	ExitCode  int  `json:"exit_code"`
+	TimedOut  bool `json:"timed_out"`
+}
+
+// Lease is the renewed job lease returned by the job heartbeat.
+type Lease struct {
+	LeaseExpiresAt time.Time `json:"lease_expires_at"`
+}
+
+// PushResult is the worker heartbeat response: server-side tasks queued for
+// this worker (empty until M3, which wires cancel).
+type PushResult struct {
+	Commands []string `json:"commands"`
+}
+
+// StatusError classifies a non-success HTTP status so callers can react per
+// code: 409 is lease-lost (IsLeaseLost), 5xx is transient (IsRetryable).
+type StatusError struct {
+	Method string
+	Path   string
+	Status int
+	Body   string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("api: %s %s: status %d: %s", e.Method, e.Path, e.Status, e.Body)
+}
+
+// IsRetryable reports whether err is transient: a network failure or a 5xx
+// response. The scheduler backs off on these and retries later.
+func IsRetryable(err error) bool {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return true
+	}
+	var se *StatusError
+	return errors.As(err, &se) && se.Status >= 500
+}
+
+// IsLeaseLost reports whether err is the 409 from the job heartbeat: the
+// attempt was requeued and re-claimed elsewhere, so reporting must stop
+// for it (DR-9).
+func IsLeaseLost(err error) bool {
+	var se *StatusError
+	return errors.As(err, &se) && se.Status == http.StatusConflict
+}
+
+const (
+	requestTimeout = 10 * time.Second
+	maxBodyBytes   = 1 << 20 // responses are small; cap at 1 MB
+	maxErrorBody   = 512     // keep StatusError bodies short
+)
+
+// Client is a typed HTTP client for the five worker-facing endpoints. It is
+// constructed once in main from the validated config and never mutated.
+type Client struct {
+	baseURL  string
+	workerID string
+	token    string
+	http     *http.Client
+}
+
+// NewClient builds a client for the Job API at baseURL, authenticating as
+// workerID with the bearer token. Every request carries a 10 s timeout; the
+// client performs no retries of its own.
+func NewClient(baseURL, workerID, token string) *Client {
+	return &Client{
+		baseURL:  strings.TrimRight(baseURL, "/"),
+		workerID: workerID,
+		token:    token,
+		http:     &http.Client{Timeout: requestTimeout},
+	}
+}
+
+// Claim requests the next job for this worker. granted is false on 204 (no
+// work available); a 5xx or network failure is classified retryable.
+func (c *Client) Claim() (JobSpec, bool, error) {
+	path := c.workerPath("claim")
+	status, body, err := c.post(path, nil)
+	if err != nil {
+		return JobSpec{}, false, err
+	}
+	if status == http.StatusNoContent {
+		return JobSpec{}, false, nil
+	}
+	if status < 200 || status >= 300 {
+		return JobSpec{}, false, newStatusError(path, status, body)
+	}
+	var spec JobSpec
+	if err := json.Unmarshal(body, &spec); err != nil {
+		return JobSpec{}, false, fmt.Errorf("api: POST %s: decode response: %w", path, err)
+	}
+	return spec, true, nil
+}
+
+// Heartbeat pushes the worker's load/occupancy snapshot and returns any
+// server-pushed commands ride along on the response.
+func (c *Client) Heartbeat(load1 float64, memFreeMB, activeJobs int, isIdle bool) (PushResult, error) {
+	path := c.workerPath("heartbeat")
+	payload := struct {
+		Load1      float64 `json:"load1"`
+		MemFreeMB  int     `json:"mem_free_mb"`
+		ActiveJobs int     `json:"active_jobs"`
+		IsIdle     bool    `json:"is_idle"`
+	}{load1, memFreeMB, activeJobs, isIdle}
+
+	status, body, err := c.post(path, payload)
+	if err != nil {
+		return PushResult{}, err
+	}
+	if status < 200 || status >= 300 {
+		return PushResult{}, newStatusError(path, status, body)
+	}
+	var res PushResult
+	if err := json.Unmarshal(body, &res); err != nil {
+		return PushResult{}, fmt.Errorf("api: POST %s: decode response: %w", path, err)
+	}
+	return res, nil
+}
+
+// JobHeartbeat renews the lease on an attempt. A 409 means the lease was
+// lost (IsLeaseLost): the caller must stop reporting for this attempt.
+func (c *Client) JobHeartbeat(jobID string, attemptNo int) (Lease, error) {
+	path := c.jobPath(jobID, "heartbeat")
+	status, body, err := c.post(path, struct {
+		AttemptNo int `json:"attempt_no"`
+	}{attemptNo})
+	if err != nil {
+		return Lease{}, err
+	}
+	if status < 200 || status >= 300 {
+		return Lease{}, newStatusError(path, status, body)
+	}
+	var lease Lease
+	if err := json.Unmarshal(body, &lease); err != nil {
+		return Lease{}, fmt.Errorf("api: POST %s: decode response: %w", path, err)
+	}
+	return lease, nil
+}
+
+// PostEvents delivers one batch of log lines (flushed per the reporter's
+// 1 s / 64 KB policy) and expects 202.
+func (c *Client) PostEvents(jobID string, attemptNo int, batch []LogLine) error {
+	path := c.jobPath(jobID, "events")
+	payload := struct {
+		AttemptNo int       `json:"attempt_no"`
+		Batch     []LogLine `json:"batch"`
+	}{attemptNo, batch}
+
+	status, body, err := c.post(path, payload)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status >= 300 {
+		return newStatusError(path, status, body)
+	}
+	return nil
+}
+
+// Complete posts the terminal result for an attempt and expects 200.
+func (c *Client) Complete(jobID string, result Result) error {
+	path := c.jobPath(jobID, "complete")
+	status, body, err := c.post(path, result)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status >= 300 {
+		return newStatusError(path, status, body)
+	}
+	return nil
+}
+
+// post sends a JSON POST with the bearer token and returns the status code
+// and raw body. It performs no retries; transport failures are wrapped so
+// IsRetryable can classify them via errors.As.
+func (c *Client) post(path string, payload any) (int, []byte, error) {
+	var reader io.Reader
+	if payload != nil {
+		buf, err := json.Marshal(payload)
+		if err != nil {
+			return 0, nil, fmt.Errorf("api: POST %s: encode request: %w", path, err)
+		}
+		reader = bytes.NewReader(buf)
+	}
+
+	req, err := http.NewRequest(http.MethodPost, c.baseURL+path, reader)
+	if err != nil {
+		return 0, nil, fmt.Errorf("api: POST %s: %w", path, err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Accept", "application/json")
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return 0, nil, fmt.Errorf("api: POST %s: %w", path, err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	if err != nil {
+		return 0, nil, fmt.Errorf("api: POST %s: read response: %w", path, err)
+	}
+	return resp.StatusCode, body, nil
+}
+
+func (c *Client) workerPath(endpoint string) string {
+	return "/workers/" + url.PathEscape(c.workerID) + "/" + endpoint
+}
+
+func (c *Client) jobPath(jobID, endpoint string) string {
+	return c.workerPath("jobs/" + url.PathEscape(jobID) + "/" + endpoint)
+}
+
+func newStatusError(path string, status int, body []byte) error {
+	msg := strings.TrimSpace(string(body))
+	if len(msg) > maxErrorBody {
+		msg = msg[:maxErrorBody] + "…"
+	}
+	return &StatusError{Method: http.MethodPost, Path: path, Status: status, Body: msg}
+}

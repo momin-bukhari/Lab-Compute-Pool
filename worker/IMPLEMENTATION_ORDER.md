@@ -1,0 +1,127 @@
+# Worker Module — Implementation Order
+
+**Scope:** M0 walking skeleton of the Go worker agent (`worker/`), per `docs/LabComputePool_Worker_Local_Docker_Plan.md` and implementation plan §3.6 (WORKER:AGENT).
+**Status:** Build sequence — the order in which the module's packages are implemented, tested, and verified.
+**Companions:** `README.md` says what each file is and how the parts connect; this document says in what order to build them and why. The contract each package implements is specified in `docs/LabComputePool_Worker_Local_Docker_Plan.md`.
+
+---
+
+## 1. Ordering rule
+
+Dependency direction is strictly `cmd → internal/*`: no `internal` package imports another — all cross-package construction happens in `cmd/worker/main.go`. The sequence therefore follows two principles:
+
+1. **Contract first.** `internal/api` defines the shared types (`JobSpec`, `LogLine`, `Result`) that every other package consumes. Nothing that names a job can be written before they exist.
+2. **Leaves before orchestrators.** Packages with no inward dependencies are built first; `internal/scheduler`, which coordinates all of them, is built last among the internals.
+
+The mock API lands third — immediately after the client it speaks to — so every subsequent package can be exercised against a real server instead of hand-written mocks.
+
+## 2. Dependency graph
+
+```mermaid
+flowchart TD
+    CFG["internal/config<br/>env loading + validation"] --> APIC["internal/api<br/>5 endpoints + contract types"]
+    APIC --> MOCK["cmd/mockapi<br/>contract stub server"]
+    CFG --> IDLE["internal/idle<br/>/proc/loadavg + IsIdle"]
+    APIC --> RUN["internal/runner<br/>flag builder + exec + timeout kill"]
+    APIC --> REP["internal/report<br/>log batching + lease heartbeats"]
+    APIC --> SCH["internal/scheduler<br/>poll loop + backoff + job mode"]
+    RUN --> SCH
+    REP --> SCH
+    IDLE --> SCH
+    SCH --> MAIN["cmd/worker/main.go<br/>wiring + SIGTERM"]
+    MAIN --> PKG["Dockerfile + deploy/compose.local.yml"]
+    PKG --> VER["verification checklist (§4)"]
+```
+
+Edges point from prerequisite to consumer. `cmd/mockapi` consumes nothing from the module — it is placed here only for sequencing, not dependency.
+
+## 3. Build sequence
+
+### Step 1 — `internal/config` ✅ completed
+
+Load and validate `API_URL`, `WORKER_TOKEN`, `WORKER_ID` (required), `POLL_INTERVAL` (default `5s`), `IDLE_GATE` (default off), `DOCKER_BIN` (default `docker`); fail fast on missing or malformed values.
+
+**Why first:** every other package receives its settings from the `Config` value; its shape constrains `main`'s wiring.
+
+**Done:** `Config` struct (`APIURL`, `WorkerToken`, `WorkerID`, `PollInterval`, `IdleGate`, `DockerBin`) and `Load() (Config, error)` implemented. `Load` reads the six env vars, applies defaults (`5s`, off, `docker`), and fails fast naming the offending variable: `API_URL` must be an absolute http/https URL; `WORKER_TOKEN`/`WORKER_ID` must be non-empty; `POLL_INTERVAL` must parse as a positive `time.Duration`; `IDLE_GATE` accepts `true/false`, `on/off`, `1/0`. `go build ./...`, `go vet`, and `gofmt -l` are clean.
+
+### Step 2 — `internal/api/client.go` ✅ completed
+
+Typed JSON/HTTP client for the five worker-facing endpoints (claim, worker heartbeat, job heartbeat, events, complete) plus the contract types (`JobSpec`, `LogLine`, `Result`). Bearer auth, per-request timeouts, and outcome classification (204 vs 409 lease-lost vs 5xx vs network) so the scheduler can decide between sleeping, backing off, and entering job mode. No retries of its own.
+
+**Why second:** it is the module's contract — both the worker and the mock API are written against it.
+
+**Done:** `NewClient(baseURL, workerID, token)` (10 s per-request timeout) plus the five methods: `Claim() (JobSpec, bool, error)` (false on 204), `Heartbeat(load1, memFreeMB, activeJobs, isIdle) (PushResult, error)`, `JobHeartbeat(jobID, attemptNo) (Lease, error)`, `PostEvents(jobID, attemptNo, batch)`, `Complete(jobID, Result)`. Contract types added: `JobSpec`, `LogLine`, `Result`, `Lease`, `PushResult`. Failures are classified as `*StatusError` (status + truncated body) or wrapped `*url.Error`, exposed through `IsRetryable` (network or 5xx) and `IsLeaseLost` (409, DR-9). Bearer auth on every request, 1 MB response cap, no retries. `go build`, `go vet`, `gofmt -l` clean (also fixed a missing trailing newline in `config.go`).
+
+### Step 3 — `cmd/mockapi/main.go`
+
+Throwaway `net/http` stub on `:8080` implementing the exact M0 subset of plan §3.3: first claim returns one canned job (`MOCK_IMAGE`, `MOCK_COMMAND`), then `running`; after `complete` → `succeeded` → subsequent claims `204`. Logs all received events/heartbeats to stdout. Never used in production.
+
+**Why third:** makes the client testable with `curl` before any other package exists, and provides the target for every integration check in §4.
+
+### Step 4 — `internal/idle`
+
+M0 stub: read `/proc/loadavg` for the heartbeat payload, return `IsIdle() == true` unconditionally. Real gate (no interactive session AND load1 below threshold sustained 10 min, DR-7) arrives later behind `IDLE_GATE`.
+
+**Why fourth:** smallest remaining leaf; the scheduler needs its interface.
+
+### Step 5 — `internal/runner` + `runner_test.go`
+
+Pure flag builder producing the hardened invocation:
+
+```
+docker run --rm --network none --cpus <cpu> --memory <mem_mb>m
+  --pids-limit 128 --read-only --tmpfs /tmp --cap-drop ALL
+  --security-opt no-new-privileges --user 1000
+  --name labpool-job-<job>-<attempt> <image> <command…>
+```
+
+then `os/exec` of `DOCKER_BIN`, line-wise streaming of stdout/stderr, timeout enforcement via context cancellation → `docker kill` → `timed_out=true` (terminal, I-DR3). Never contacts the API.
+
+**Why fifth:** fully unit-testable with no network; `runner_test.go` pins the exact flag set, ordering, and values derived from a job spec (cpus, memory, timeout, name) before the orchestrator can depend on it.
+
+### Step 6 — `internal/report/reporter.go`
+
+Buffer log lines; flush on the earlier of a 1-second timer or 64 KB; truncate lines > 8 KB. Job lease heartbeat every 5 s while running (409 → stop reporting for the attempt, DR-9). Final `complete` with `attempt_no`, `exit_code`, `timed_out`.
+
+**Why sixth:** depends only on the api client; consumes lines from the runner and is consumed by the scheduler.
+
+### Step 7 — `internal/scheduler` + `scheduler_test.go`
+
+The orchestrator: poll every `POLL_INTERVAL` gated on `IsIdle()`; `204` → sleep; network/5xx → exponential backoff 5 → 10 → 20 → 40 → 60 s cap, reset on success; `200` → job mode (start runner, drain lines into reporter, renew lease, await exit, post complete, resume polling). Parse and log heartbeat/claim `commands` (only `cancel` exists, wired in M3).
+
+**Why seventh:** the last internal package — it wires nothing by importing; it receives client, runner, reporter, and idle watcher through constructor injection from `main`. `scheduler_test.go` covers backoff growth/reset and the claim/job-mode state transitions against a mocked API and runner.
+
+### Step 8 — `cmd/worker/main.go`
+
+Load config → construct `api.Client` + `idle.IdleWatcher` → `runner.Runner` + `report.Reporter` → `scheduler.Scheduler`; start the loop; SIGTERM/SIGINT stops claiming and lets the in-flight job finish (or abandons the lease to the reaper).
+
+**Why eighth:** the only place the dependency graph is allowed to converge.
+
+### Step 9 — Unit gate
+
+```
+go build ./... && go vet ./... && gofmt -l . && go test ./...
+```
+
+All four clean before any packaging — `runner` flag builder and `scheduler` backoff/state tests are the required suites.
+
+### Step 10 — Packaging
+
+`Dockerfile` (multi-stage: `golang:1.25-alpine` builds both binaries → `alpine:3` + `docker-cli`) and `deploy/compose.local.yml` (mock-api on `:8080` + worker with `/var/run/docker.sock` mounted; job containers appear as host siblings). One image, two commands.
+
+**Why last:** packaging freezes interfaces that only exist once steps 1–8 compile.
+
+## 4. Verification checklist
+
+Run after step 10; the full procedure is defined in `docs/LabComputePool_Worker_Local_Docker_Plan.md`:
+
+1. `docker compose -f deploy/compose.local.yml up --build` → worker claims → sibling `labpool-job-*` visible in host `docker ps` → mock-api stdout shows event batches → `complete exit 0` → next claim `204`.
+2. No-network proof: `MOCK_COMMAND=wget -qO- https://example.com` → job fails `exit_nonzero`, confirming `--network none`.
+3. Timeout proof: `MOCK_COMMAND=sleep 600`, `MOCK_TIMEOUT=10` → container killed, `complete {timed_out: true}`.
+4. Resilience: stop mock-api → backoff grows to 60 s → restart → recovers and claims.
+5. `go test ./...`, `go vet`, `gofmt` clean (re-run of step 9).
+
+## 5. Deferred beyond this sequence
+
+Enrollment (M1) · real idle detection (DR-7) · output manifest and download relay (M2) · cancel commands (M3) · admission/reaper/retry (API-side) · Pushgateway metrics (M5) · rootless-Docker specifics (Phase 0).
