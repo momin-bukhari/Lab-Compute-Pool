@@ -8,7 +8,7 @@ Scope decisions (confirmed): worker + mock API stub; host socket mount (not DinD
 ## Contract (mock API implements the exact M0 subset of plan §3.3)
 - `POST /workers/:id/claim` → `200 {job_id, attempt_no, image, command[], cpu, memory_mb, timeout_s, lease_expires_at}` | `204`
 - `POST /workers/:id/heartbeat` → `200 {commands: []}` (empty until M3)
-- `POST /workers/:id/jobs/:jobId/heartbeat` → `200 {lease_expires_at}`
+- `POST /workers/:id/jobs/:jobId/heartbeat` → `200 {lease_expires_at}` | `409 lease lost` (attempt requeued elsewhere — worker stops reporting for it, DR-9; the M0 mock never emits 409, there is no reaper yet)
 - `POST /workers/:id/jobs/:jobId/events` `{attempt_no, batch:[{ts, stream, text}]}` → `202`
 - `POST /workers/:id/jobs/:jobId/complete` `{attempt_no, exit_code, timed_out}` → `200` (manifest deferred to M2)
 - Auth: `Authorization: Bearer $WORKER_TOKEN` (plan §1.2: one shared dev token)
@@ -36,7 +36,7 @@ deploy/compose.local.yml         # mock-api (:8080) + worker (socket mount, env 
 ```
 
 ## Design
-- **Scheduler** — tick every `POLL_INTERVAL`: `POST claim`. `204` → sleep; network/5xx error → exponential backoff 5→10→20→40→60 s (cap, plan §3.6), reset on success. `200` → job mode: start runner + reporter heartbeats, await exit, `POST complete`, resume polling.
+- **Scheduler** — tick every `POLL_INTERVAL`: `POST claim`. `204` → sleep; network/5xx error → exponential backoff 5→10→20→40→60 s (cap, plan §3.6), reset on success. `200` → job mode: start runner + reporter heartbeats, await exit, `POST complete`, resume polling. Heartbeat/claim `commands` are parsed and logged only — none exist before M3, which wires `cancel`. A `409` on the job heartbeat is lease-lost: stop reporting for that attempt (never occurs in M0).
 - **Runner** — pure flag builder (unit-tested), then `os/exec`:
   `docker run --rm --network none --cpus <cpu> --memory <mem>m --pids-limit 128 --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --user 1000 --name labpool-job-<job>-<attempt> <image> <command…>`
   Streams stdout/stderr lines into the reporter. Context timeout → `docker kill`, `timed_out=true` (terminal — I-DR3). `--tmpfs /out` + archive mount `/work` arrive in M2.

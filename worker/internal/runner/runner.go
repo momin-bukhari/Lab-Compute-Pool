@@ -11,6 +11,7 @@
 // the Reporter and enforces the job's timeout_s via context cancellation,
 // killing the container (docker kill) and reporting timed_out=true, which is
 // terminal (I-DR3 — no retry on timeout). It owns container naming and never
-// contacts the API directly.
+// contacts the API directly. M0 builds the flag set above; tmpfs /out and the
+// read-only /work archive mount arrive with M2 (plan §3.6).
 // See worker/README.md for the claim-to-complete flow.
 package runner

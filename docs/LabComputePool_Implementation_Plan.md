@@ -208,7 +208,7 @@ flowchart LR
 
   - **IdleWatcher** — in: `/proc/loadavg`, `loginctl`/`who`; out: `is_idle` edge events. Guard: **no interactive session AND load1 < threshold sustained 10 min** (DR-7). Any activity flips it off instantly (contention policy: running jobs keep going niced, claiming stops).
   - **Scheduler** — owns poll (5 s) and backoff (exponential to 60 s when API unreachable), command execution from heartbeat/claim responses, lease-ownership check before reporting (a job may have been requeued and re-claimed elsewhere after a network partition — DR-9).
-  - **Runner** — owns the hardening flag set: `--rm --network none --cpus … --memory … --pids-limit … --read-only` + tmpfs `/out`, `--cap-drop ALL --security-opt no-new-privileges --user 1000`, timeout kill; mounts the downloaded archive read-only at `/work`.
+  - **Runner** — owns the hardening flag set: `--rm --network none --cpus … --memory … --pids-limit … --read-only` + tmpfs `/tmp`, `--cap-drop ALL --security-opt no-new-privileges --user 1000`, timeout kill; tmpfs `/out` and the read-only `/work` archive mount arrive with M2 (input/output relay).
   - **Reporter** — batches logs (~1 s / 64 KB), job heartbeats (5 s), completion, output uploads on relay commands, pushgateway metrics on the heartbeat cycle (DR-10).
 - **Owns:** local scratch (`/var/lib/labpool/outputs/<job-id>/`), its machine token file (root-only).
 - **Built in:** M0 (skeleton) → M2 (hardening, relay, reaper-proofing).

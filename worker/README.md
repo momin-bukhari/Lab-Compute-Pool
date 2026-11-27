@@ -31,12 +31,12 @@ classDiagram
         +PollInterval time.Duration
         +IdleGate bool
         +DockerBin string
-        +Load() Config
+        +Load() (Config, error)
     }
     class APIClient["internal/api — Client"] {
         +Claim() (JobSpec, bool, error)
         +Heartbeat(load1 float64, ...) PushResult
-        +JobHeartbeat(jobID string, attemptNo int) Lease
+        +JobHeartbeat(jobID string, attemptNo int) (Lease, error)
         +PostEvents(jobID string, batch []LogLine) error
         +Complete(jobID string, result Result) error
     }
@@ -105,7 +105,11 @@ sequenceDiagram
         RN->>RP: stdout/stderr lines
         RP->>API: POST …/events {attempt_no, batch:[{ts, stream, text}]} (flush ≤1 s / ≤64 KB)
         RP->>API: POST …/jobs/:jobId/heartbeat (5 s) → lease_expires_at renewed (TTL 15 s)
-        API-->>RP: 200 {lease_expires_at}
+        alt lease renewed
+            API-->>RP: 200 {lease_expires_at}
+        else lease lost (requeued & re-claimed elsewhere)
+            API-->>RP: 409 — RP stops reporting this attempt (DR-9)
+        end
     end
     opt timeout exceeded
         SC->>RN: context deadline → docker kill — timed_out = true (terminal, I-DR3)
@@ -145,7 +149,7 @@ stateDiagram-v2
     lost --> [*]
 ```
 
-Retry semantics are **machine failure only** (implementation plan I-DR3): exit ≠ 0 and timeout are terminal; only lease lapse requeues, capped at 3 attempts. The agent detects `lost` only indirectly — if a heartbeat reveals the lease was requeued and re-claimed elsewhere, it must stop reporting for that attempt (DR-9 lease-ownership check).
+Retry semantics are **machine failure only** (implementation plan I-DR3): exit ≠ 0 and timeout are terminal; only lease lapse requeues, capped at 3 attempts. The agent detects `lost` through the API: a job heartbeat answered `409 lease lost` (the attempt was requeued and re-claimed elsewhere) makes it stop reporting for that attempt (DR-9 lease-ownership check).
 
 ## File inventory
 
@@ -154,8 +158,8 @@ Retry semantics are **machine failure only** (implementation plan I-DR3): exit �
 | `cmd/worker/main.go` | `package main` | Entry point of the agent binary. Loads env config, constructs and wires `config → api.Client + idle.IdleWatcher → runner.Runner + report.Reporter → scheduler.Scheduler`, starts the poll loop, and shuts down gracefully on SIGTERM/SIGINT (stop claiming; let the in-flight job finish or abandon the lease to the reaper). |
 | `cmd/mockapi/main.go` | `package main` | Throwaway local dev stub of the NestJS Job API (M0 only, plan §3.3 contract subset). Single `net/http` binary on `:8080`; serves one canned job (`MOCK_IMAGE`, `MOCK_COMMAND`) then `204` after completion; logs all received events/heartbeats. Never used in production. |
 | `internal/config/config.go` | `package config` | Loads and validates environment configuration: `API_URL`, `WORKER_TOKEN`, `WORKER_ID`, `POLL_INTERVAL` (default `5s`), `IDLE_GATE` (default off), `DOCKER_BIN` (default `docker`). Fails fast on missing required values. |
-| `internal/api/client.go` | `package api` | Typed JSON/HTTP client for the five worker-facing endpoints: `claim`, worker `heartbeat`, job `heartbeat` (lease renew), `events` (log batch ingest), `complete`. Bearer auth; timeouts; error classification (204 vs 5xx vs network) exposed so the scheduler can back off. |
-| `internal/scheduler/scheduler.go` | `package scheduler` | Owns the poll loop: tick every `POLL_INTERVAL`, POST claim; `204` → sleep; network/5xx → exponential backoff 5→10→20→40→60 s cap, reset on success; `200` → job mode (runner + reporter + heartbeats, await exit, POST complete) → resume polling. Gates claiming on the idle watcher; executes commands arriving in heartbeat/claim responses. |
+| `internal/api/client.go` | `package api` | Typed JSON/HTTP client for the five worker-facing endpoints: `claim`, worker `heartbeat`, job `heartbeat` (lease renew), `events` (log batch ingest), `complete`. Bearer auth; timeouts; error classification (204 vs 409 lease-lost vs 5xx vs network) exposed so the scheduler can back off. |
+| `internal/scheduler/scheduler.go` | `package scheduler` | Owns the poll loop: tick every `POLL_INTERVAL`, POST claim; `204` → sleep; network/5xx → exponential backoff 5→10→20→40→60 s cap, reset on success; `200` → job mode (runner + reporter + heartbeats, await exit, POST complete) → resume polling. Gates claiming on the idle watcher; dispatches commands arriving in heartbeat/claim responses (parsed and logged in M0 — only `cancel` is defined, wired in M3); treats `409` on the job heartbeat as lease-lost and stops reporting for the attempt. |
 | `internal/scheduler/scheduler_test.go` | `package scheduler` | Unit tests for backoff growth/reset and the claim/job-mode state transitions against a mocked API and runner. |
 | `internal/runner/runner.go` | `package runner` | Builds the hardened `docker run` flag set as a pure, unit-testable function, then `os/exec`s it with `DOCKER_BIN`. Streams stdout/stderr line-wise to the reporter; enforces `timeout_s` via context cancellation → `docker kill`, surfacing `timed_out=true`. Owns container naming `labpool-job-<job>-<attempt>`. |
 | `internal/runner/runner_test.go` | `package runner` | Unit tests for the flag builder: exact flag set, ordering, and values derived from a job spec (cpus, memory, timeout, name). |

@@ -5,8 +5,9 @@
 // job mode — it starts the Runner, drains log lines into the Reporter,
 // renews the lease via 5s job heartbeats, awaits exit (timeout kill surfaced
 // as timed_out), posts complete, then resumes polling.
-// It also executes server commands arriving on heartbeat responses and
-// performs a lease-ownership check before reporting (a requeued job may be
-// owned by another machine; DR-9).
+// It dispatches server commands arriving on heartbeat/claim responses (M0:
+// parsed and logged only — no commands exist before M3, which wires `cancel`),
+// and treats a 409 on the job heartbeat as lease-lost: the attempt may have
+// been requeued and re-claimed elsewhere, so reporting stops for it (DR-9).
 // See worker/README.md for the claim-to-complete flow and backoff rules.
 package scheduler
