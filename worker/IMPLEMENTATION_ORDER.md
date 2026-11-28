@@ -53,11 +53,13 @@ Typed JSON/HTTP client for the five worker-facing endpoints (claim, worker heart
 
 **Done:** `NewClient(baseURL, workerID, token)` (10 s per-request timeout) plus the five methods: `Claim() (JobSpec, bool, error)` (false on 204), `Heartbeat(load1, memFreeMB, activeJobs, isIdle) (PushResult, error)`, `JobHeartbeat(jobID, attemptNo) (Lease, error)`, `PostEvents(jobID, attemptNo, batch)`, `Complete(jobID, Result)`. Contract types added: `JobSpec`, `LogLine`, `Result`, `Lease`, `PushResult`. Failures are classified as `*StatusError` (status + truncated body) or wrapped `*url.Error`, exposed through `IsRetryable` (network or 5xx) and `IsLeaseLost` (409, DR-9). Bearer auth on every request, 1 MB response cap, no retries. `go build`, `go vet`, `gofmt -l` clean (also fixed a missing trailing newline in `config.go`).
 
-### Step 3 — `cmd/mockapi/main.go`
+### Step 3 — `cmd/mockapi/main.go` ✅ completed
 
 Throwaway `net/http` stub on `:8080` implementing the exact M0 subset of plan §3.3: first claim returns one canned job (`MOCK_IMAGE`, `MOCK_COMMAND`), then `running`; after `complete` → `succeeded` → subsequent claims `204`. Logs all received events/heartbeats to stdout. Never used in production.
 
 **Why third:** makes the client testable with `curl` before any other package exists, and provides the target for every integration check in §4.
+
+**Done:** `net/http` server on `:8080` with method+wildcard patterns for the five endpoints, state machine `pending → running → succeeded` guarded by a mutex, bearer auth enforced only when `WORKER_TOKEN` is set (401 otherwise). Canned job from `MOCK_IMAGE` (default `alpine:3`), `MOCK_COMMAND` (default `sh -c 'echo hello from the pool; uname -a'`, split by a quote-aware argv splitter), `MOCK_CPU` (default `1`), `MOCK_MEMORY_MB` (default `512`), `MOCK_TIMEOUT` (default `300`); lease TTL 15 s. Claim `200 → 204 → 204` across `running`/`succeeded` verified with `curl`, plus `202` events, `200` heartbeats/complete, and `401` on a bad token; all payloads logged to stdout. Imports nothing from `internal/*`. `go build`, `go vet`, `gofmt -l`, `go test` clean.
 
 ### Step 4 — `internal/idle`
 
