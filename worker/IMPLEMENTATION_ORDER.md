@@ -61,13 +61,15 @@ Throwaway `net/http` stub on `:8080` implementing the exact M0 subset of plan §
 
 **Done:** `net/http` server on `:8080` with method+wildcard patterns for the five endpoints, state machine `pending → running → succeeded` guarded by a mutex, bearer auth enforced only when `WORKER_TOKEN` is set (401 otherwise). Canned job from `MOCK_IMAGE` (default `alpine:3`), `MOCK_COMMAND` (default `sh -c 'echo hello from the pool; uname -a'`, split by a quote-aware argv splitter), `MOCK_CPU` (default `1`), `MOCK_MEMORY_MB` (default `512`), `MOCK_TIMEOUT` (default `300`); lease TTL 15 s. Claim `200 → 204 → 204` across `running`/`succeeded` verified with `curl`, plus `202` events, `200` heartbeats/complete, and `401` on a bad token; all payloads logged to stdout. Imports nothing from `internal/*`. `go build`, `go vet`, `gofmt -l`, `go test` clean.
 
-### Step 4 — `internal/idle`
+### Step 4 — `internal/idle` ✅ completed
 
 M0 stub: read `/proc/loadavg` for the heartbeat payload, return `IsIdle() == true` unconditionally. Real gate (no interactive session AND load1 below threshold sustained 10 min, DR-7) arrives later behind `IDLE_GATE`.
 
 **Why fourth:** smallest remaining leaf; the scheduler needs its interface.
 
-### Step 5 — `internal/runner` + `runner_test.go`
+**Done:** stateless `IdleWatcher` (zero value ready) with `Load1() (float64, error)` — reads `/proc/loadavg`, parses the first field, wrapping read/parse failures with the path — and `IsIdle() bool` returning `true` unconditionally. `go build`, `go vet`, `gofmt -l`, `go test` clean; `Load1` verified against the live `/proc/loadavg`.
+
+### Step 5 — `internal/runner` + `runner_test.go` ✅ completed
 
 Pure flag builder producing the hardened invocation:
 
@@ -81,6 +83,8 @@ docker run --rm --network none --cpus <cpu> --memory <mem_mb>m
 then `os/exec` of `DOCKER_BIN`, line-wise streaming of stdout/stderr, timeout enforcement via context cancellation → `docker kill` → `timed_out=true` (terminal, I-DR3). Never contacts the API.
 
 **Why fifth:** fully unit-testable with no network; `runner_test.go` pins the exact flag set, ordering, and values derived from a job spec (cpus, memory, timeout, name) before the orchestrator can depend on it.
+
+**Done:** `New(dockerBin)` + `BuildArgs(spec)` returning the full argument vector (binary first; `--cpus` via shortest round-trip float, `--memory <n>m`, container name `labpool-job-<job>-<attempt>`) and `Start(ctx, spec, emit) (*Process, error)`, which execs without `CommandContext` (so a shutdown cancel never kills the CLI), streams stdout/stderr line-wise through an internal `lineWriter` (per-line `LogLine` with timestamp and stream, partial-line flush on exit), and arms `timeout_s` as a `context.WithTimeout`: on `DeadlineExceeded` a watcher goroutine records `timedOut` and runs `docker kill <name>` best-effort, while parent-ctx cancel alone lets the job finish. `(*Process).Wait() (int, bool)` flushes output, joins the watcher, and maps the wait error to an exit code (`0` / own code / `-1`). `runner_test.go`: exact flag-vector pin (integer + fractional cpu) and two fake-`DOCKER_BIN` tests covering stream/exit plumbing (`exit 3`, both streams tagged) and the timeout kill (prompt termination asserted, ~1 s). `go build`, `go vet`, `gofmt -l`, `go test` clean.
 
 ### Step 6 — `internal/report/reporter.go`
 

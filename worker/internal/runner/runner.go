@@ -15,3 +15,184 @@
 // read-only /work archive mount arrive with M2 (plan §3.6).
 // See worker/README.md for the claim-to-complete flow.
 package runner
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"strconv"
+	"time"
+
+	"labpool/worker/internal/api"
+)
+
+// Runner executes claimed jobs as hardened sibling containers. It is
+// constructed once in main from DOCKER_BIN and holds no per-job state; each
+// job runs in its own Process.
+type Runner struct {
+	dockerBin string
+}
+
+// New returns a Runner that shells out to dockerBin.
+func New(dockerBin string) *Runner {
+	return &Runner{dockerBin: dockerBin}
+}
+
+// BuildArgs produces the complete hardened invocation for spec as the exact
+// argument vector handed to exec: the docker binary followed by the flag set
+// in the order pinned by runner_test.go. It is pure — no daemon, no I/O —
+// so flag drift is caught without Docker installed.
+func (r *Runner) BuildArgs(spec api.JobSpec) []string {
+	args := []string{
+		r.dockerBin,
+		"run",
+		"--rm",
+		"--network", "none",
+		"--cpus", strconv.FormatFloat(spec.CPU, 'f', -1, 64),
+		"--memory", strconv.Itoa(spec.MemoryMB) + "m",
+		"--pids-limit", "128",
+		"--read-only",
+		"--tmpfs", "/tmp",
+		"--cap-drop", "ALL",
+		"--security-opt", "no-new-privileges",
+		"--user", "1000",
+		"--name", containerName(spec),
+		spec.Image,
+	}
+	return append(args, spec.Command...)
+}
+
+// containerName owns the labpool-job-<job>-<attempt> naming contract so the
+// host's `docker ps` and the timeout's `docker kill` share one identity.
+func containerName(spec api.JobSpec) string {
+	return "labpool-job-" + spec.JobID + "-" + strconv.Itoa(spec.AttemptNo)
+}
+
+// Start launches the container and streams its output line-wise to emit, one
+// api.LogLine per line carrying the wall-clock timestamp and the stream name
+// ("stdout"/"stderr"). spec.TimeoutS arms a deadline: when it fires the
+// container is killed and Wait reports timed_out=true (terminal, I-DR3).
+// Cancelling ctx alone does not kill the container — a shutdown lets the
+// in-flight job finish. emit may be nil, which discards output.
+func (r *Runner) Start(ctx context.Context, spec api.JobSpec, emit func(api.LogLine)) (*Process, error) {
+	if emit == nil {
+		emit = func(api.LogLine) {}
+	}
+	args := r.BuildArgs(spec)
+	p := &Process{
+		dockerBin:   r.dockerBin,
+		name:        containerName(spec),
+		out:         &lineWriter{stream: "stdout", emit: emit},
+		errw:        &lineWriter{stream: "stderr", emit: emit},
+		watcherDone: make(chan struct{}),
+	}
+	p.cmd = exec.Command(args[0], args[1:]...)
+	p.cmd.Stdout = p.out
+	p.cmd.Stderr = p.errw
+	if err := p.cmd.Start(); err != nil {
+		return nil, fmt.Errorf("runner: start %s: %w", p.name, err)
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	if spec.TimeoutS > 0 {
+		runCtx, cancel = context.WithTimeout(ctx, time.Duration(spec.TimeoutS)*time.Second)
+	}
+	p.cancel = cancel
+	go func() {
+		<-runCtx.Done()
+		timedOut := errors.Is(runCtx.Err(), context.DeadlineExceeded)
+		if timedOut {
+			p.timedOut = true
+		}
+		// Unblock Wait before the kill so a wedged Docker daemon cannot
+		// strand it; the kill itself is best effort — the container may
+		// have exited on its own at the same instant.
+		close(p.watcherDone)
+		if timedOut {
+			p.kill()
+		}
+	}()
+	return p, nil
+}
+
+// Process is one running job container. Wait must be called exactly once; it
+// also releases the timeout watcher.
+type Process struct {
+	cmd         *exec.Cmd
+	dockerBin   string
+	name        string
+	out         *lineWriter
+	errw        *lineWriter
+	cancel      context.CancelFunc
+	watcherDone chan struct{}
+	timedOut    bool
+}
+
+// Wait blocks until the container exits, flushes any final partial output
+// lines, and returns the docker run exit code (0, the process's own code, or
+// -1 when it died abnormally) together with whether the job hit its timeout.
+func (p *Process) Wait() (int, bool) {
+	err := p.cmd.Wait()
+	p.out.flush()
+	p.errw.flush()
+	p.cancel()
+	<-p.watcherDone
+	return exitCode(err), p.timedOut
+}
+
+// kill terminates the container by name. Errors are ignored: the container
+// may already be gone, and a failed kill surfaces as the run's own exit code.
+func (p *Process) kill() {
+	_ = exec.Command(p.dockerBin, "kill", p.name).Run()
+}
+
+// exitCode maps exec's wait result onto the reported exit code: -1 for a
+// wait failure or a process killed by a signal (ExitCode reports -1 there).
+func exitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode()
+	}
+	return -1
+}
+
+// lineWriter splits a stream into lines and emits each as a LogLine. It is
+// the cmd.Stdout/cmd.Stderr sink, so exec's copy goroutines call Write and
+// Wait guarantees they finished before flush.
+type lineWriter struct {
+	stream string
+	emit   func(api.LogLine)
+	buf    []byte
+}
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	for {
+		i := bytes.IndexByte(p, '\n')
+		if i < 0 {
+			w.buf = append(w.buf, p...)
+			return n, nil
+		}
+		w.emitLine(append(w.buf, p[:i]...))
+		w.buf = w.buf[:0]
+		p = p[i+1:]
+	}
+}
+
+// flush emits a trailing line that ended without a newline (the container's
+// last write before exit).
+func (w *lineWriter) flush() {
+	if len(w.buf) > 0 {
+		w.emitLine(w.buf)
+		w.buf = w.buf[:0]
+	}
+}
+
+func (w *lineWriter) emitLine(line []byte) {
+	w.emit(api.LogLine{TS: time.Now(), Stream: w.stream, Text: string(line)})
+}
