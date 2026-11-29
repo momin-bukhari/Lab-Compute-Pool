@@ -11,3 +11,270 @@
 // been requeued and re-claimed elsewhere, so reporting stops for it (DR-9).
 // See worker/README.md for the claim-to-complete flow and backoff rules.
 package scheduler
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"os"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"labpool/worker/internal/api"
+)
+
+const (
+	baseBackoff   = 5 * time.Second  // delay after the first failed claim (plan §3.6)
+	maxBackoff    = 60 * time.Second // cap on the exponential growth
+	memInfoPath   = "/proc/meminfo"
+	memFreePrefix = "MemFree:"
+)
+
+// Client is the scheduler's view of internal/api.Client: the claim poll and
+// the worker heartbeat that carries server-pushed commands. main injects the
+// concrete client; tests fake it.
+type Client interface {
+	Claim() (api.JobSpec, bool, error)
+	Heartbeat(load1 float64, memFreeMB, activeJobs int, isIdle bool) (api.PushResult, error)
+}
+
+// Runner starts one claimed job as a hardened container. *runner.Runner
+// satisfies every method except that Start returns the concrete
+// *runner.Process, which cmd/worker/main.go adapts to Process; tests fake it.
+type Runner interface {
+	Start(ctx context.Context, spec api.JobSpec, emit func(api.LogLine)) (Process, error)
+}
+
+// Process is one started job container. Wait blocks until the container
+// exits and reports the docker run exit code and whether the timeout kill
+// fired.
+type Process interface {
+	Wait() (int, bool)
+}
+
+// Reporter is the per-attempt reporting lifecycle the scheduler drives:
+// Begin before the job starts, Emit as its output sink, exactly one Complete
+// at the end. *report.Reporter satisfies it; tests fake it.
+type Reporter interface {
+	Begin(jobID string, attemptNo int)
+	Emit(line api.LogLine)
+	Complete(exitCode int, timedOut bool) error
+}
+
+// IdleWatcher is the claim gate and the heartbeat's load source.
+// idle.IdleWatcher satisfies it; tests fake it.
+type IdleWatcher interface {
+	Load1() (float64, error)
+	IsIdle() bool
+}
+
+// Scheduler drives claim polling and job execution. It is constructed once
+// in main from the injected dependencies and holds no per-job state beyond
+// the active-job gauge read by the heartbeat.
+type Scheduler struct {
+	client   Client
+	runner   Runner
+	reporter Reporter
+	idle     IdleWatcher
+	poll     time.Duration
+
+	active atomic.Int32 // 1 while a job runs, for the heartbeat payload
+}
+
+// New returns a Scheduler polling every poll interval (config POLL_INTERVAL)
+// through the injected client, runner, reporter, and idle watcher.
+func New(client Client, runner Runner, reporter Reporter, idle IdleWatcher, poll time.Duration) *Scheduler {
+	return &Scheduler{
+		client:   client,
+		runner:   runner,
+		reporter: reporter,
+		idle:     idle,
+		poll:     poll,
+	}
+}
+
+// Run drives the worker until ctx is cancelled or the API answers a claim
+// with a non-retryable error, returning nil only for the graceful path. The
+// worker heartbeat runs on its own ticker throughout, so a long job or a
+// backoff sleep never starves the API's 30 s liveness sweep.
+func (s *Scheduler) Run(ctx context.Context) error {
+	runCtx, cancel := context.WithCancel(ctx)
+	hbDone := make(chan struct{})
+	go func() {
+		defer close(hbDone)
+		s.heartbeatLoop(runCtx)
+	}()
+	defer func() {
+		cancel()
+		<-hbDone
+	}()
+
+	timer := time.NewTimer(0) // the first claim goes out immediately
+	defer timer.Stop()
+	failures := 0
+	for {
+		select {
+		case <-runCtx.Done():
+			return nil
+		case <-timer.C:
+		}
+		// A shutdown racing the timer must still stop claiming.
+		if runCtx.Err() != nil {
+			return nil
+		}
+		next, delay, err := s.pollTick(runCtx, failures)
+		if err != nil {
+			return err
+		}
+		failures = next
+		timer.Reset(delay)
+	}
+}
+
+// pollTick performs one poll cycle — gate on the idle watcher, claim,
+// classify — and returns the updated failure count, how long to sleep before
+// the next tick, and an error only for a non-retryable claim failure (bad
+// token, revoked worker) that Run surfaces to main. Retryable failures
+// (network, 5xx) back off exponentially; every success (204 or a granted
+// job) resets the backoff.
+func (s *Scheduler) pollTick(ctx context.Context, failures int) (int, time.Duration, error) {
+	if !s.idle.IsIdle() {
+		return failures, s.poll, nil
+	}
+	spec, granted, err := s.client.Claim()
+	switch {
+	case err != nil && api.IsRetryable(err):
+		failures++
+		delay := backoffDuration(failures)
+		log.Printf("scheduler: claim failed (%d consecutive): %v — backing off %s",
+			failures, err, delay)
+		return failures, delay, nil
+	case err != nil:
+		return failures, 0, fmt.Errorf("scheduler: claim: %w", err)
+	case granted:
+		s.executeJob(ctx, spec)
+		return 0, s.poll, nil
+	default: // 204 — no work available
+		return 0, s.poll, nil
+	}
+}
+
+// backoffDuration is the exponential retry delay for failures consecutive
+// claim failures: 5s, 10s, 20s, 40s, then the 60s cap (plan §3.6). Zero
+// failures means no backoff.
+func backoffDuration(failures int) time.Duration {
+	if failures < 1 {
+		return 0
+	}
+	delay := baseBackoff
+	for i := 1; i < failures && delay < maxBackoff; i++ {
+		delay *= 2
+	}
+	if delay > maxBackoff {
+		return maxBackoff
+	}
+	return delay
+}
+
+// executeJob runs one claimed attempt to completion: arm reporting, start
+// the hardened container streaming into it, wait for exit, post the terminal
+// result. A start failure is reported as exit -1 so the Begin/Complete pair
+// closes and the API is not left holding the lease (M0 has no reaper).
+func (s *Scheduler) executeJob(ctx context.Context, spec api.JobSpec) {
+	s.active.Store(1)
+	defer s.active.Store(0)
+
+	log.Printf("scheduler: claimed job %s attempt %d (image %s)",
+		spec.JobID, spec.AttemptNo, spec.Image)
+	s.reporter.Begin(spec.JobID, spec.AttemptNo)
+
+	proc, err := s.runner.Start(ctx, spec, s.reporter.Emit)
+	if err != nil {
+		log.Printf("scheduler: job %s attempt %d: start failed: %v",
+			spec.JobID, spec.AttemptNo, err)
+		s.complete(spec, -1, false)
+		return
+	}
+	exitCode, timedOut := proc.Wait()
+	log.Printf("scheduler: job %s attempt %d: exit code=%d timed_out=%v",
+		spec.JobID, spec.AttemptNo, exitCode, timedOut)
+	s.complete(spec, exitCode, timedOut)
+}
+
+// complete posts the attempt's terminal result. Any error — including the
+// reporter's ErrLeaseLost (DR-9) — is logged and swallowed: the attempt is
+// over either way, so polling resumes with a reset backoff.
+func (s *Scheduler) complete(spec api.JobSpec, exitCode int, timedOut bool) {
+	if err := s.reporter.Complete(exitCode, timedOut); err != nil {
+		log.Printf("scheduler: job %s attempt %d: complete: %v",
+			spec.JobID, spec.AttemptNo, err)
+	}
+}
+
+// heartbeatLoop pushes the worker heartbeat every poll interval until ctx is
+// cancelled, independently of the claim loop so job mode and backoff sleeps
+// never stop the liveness signal (API sweep: offline after 30 s).
+func (s *Scheduler) heartbeatLoop(ctx context.Context) {
+	ticker := time.NewTicker(s.poll)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.sendHeartbeat()
+		}
+	}
+}
+
+// sendHeartbeat reports load/occupancy and logs any server-pushed commands.
+// M0 logs them raw: only `cancel` exists in the contract and it is wired in
+// M3. A failed metric read skips the push rather than reporting a
+// fabricated value.
+func (s *Scheduler) sendHeartbeat() {
+	load1, err := s.idle.Load1()
+	if err != nil {
+		log.Printf("scheduler: heartbeat skipped: %v", err)
+		return
+	}
+	memFree, err := memFreeMB()
+	if err != nil {
+		log.Printf("scheduler: heartbeat skipped: %v", err)
+		return
+	}
+	res, err := s.client.Heartbeat(load1, memFree, int(s.active.Load()), s.idle.IsIdle())
+	if err != nil {
+		log.Printf("scheduler: worker heartbeat failed: %v", err)
+		return
+	}
+	for _, cmd := range res.Commands {
+		log.Printf("scheduler: command %q received — not implemented until M3", cmd)
+	}
+}
+
+// memFreeMB reads the MemFree field of /proc/meminfo in MB for the heartbeat
+// payload. Read and parse failures are passed back to the caller rather than
+// replaced with a fabricated value.
+func memFreeMB() (int, error) {
+	data, err := os.ReadFile(memInfoPath)
+	if err != nil {
+		return 0, fmt.Errorf("scheduler: read %s: %w", memInfoPath, err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if !strings.HasPrefix(line, memFreePrefix) {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			break
+		}
+		kb, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("scheduler: %s: %q: %w", memInfoPath, fields[1], err)
+		}
+		return int(kb / 1024), nil
+	}
+	return 0, fmt.Errorf("scheduler: %s: %s field not found", memInfoPath, memFreePrefix)
+}

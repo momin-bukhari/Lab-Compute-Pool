@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -77,8 +78,11 @@ exit 3
 		Command: []string{"sh", "-c", "exit 3"},
 		CPU:     1, MemoryMB: 64, TimeoutS: 60,
 	}
+	var mu sync.Mutex
 	var lines []api.LogLine
 	proc, err := New(docker).Start(context.Background(), spec, func(l api.LogLine) {
+		mu.Lock()
+		defer mu.Unlock()
 		lines = append(lines, l)
 	})
 	if err != nil {
@@ -91,6 +95,8 @@ exit 3
 	if timedOut {
 		t.Error("timedOut = true, want false")
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if len(lines) != 2 {
 		t.Fatalf("got %d lines, want 2: %+v", len(lines), lines)
 	}

@@ -1,7 +1,7 @@
 # Worker Module — Implementation Order
 
 **Scope:** M0 walking skeleton of the Go worker agent (`worker/`), per `docs/LabComputePool_Worker_Local_Docker_Plan.md` and implementation plan §3.6 (WORKER:AGENT).
-**Status:** Build sequence — the order in which the module's packages are implemented, tested, and verified.
+**Status:** Build sequence — the order in which the module's packages are implemented, tested, and verified. Progress: steps 1–7 ✅ completed (`config`, `api`, `cmd/mockapi`, `idle`, `runner`, `report`, `scheduler`); next is step 8 (`cmd/worker`); steps 9–10 (unit gate, packaging) pending.
 **Companions:** `README.md` says what each file is and how the parts connect; this document says in what order to build them and why. The contract each package implements is specified in `docs/LabComputePool_Worker_Local_Docker_Plan.md`.
 
 ---
@@ -86,17 +86,21 @@ then `os/exec` of `DOCKER_BIN`, line-wise streaming of stdout/stderr, timeout en
 
 **Done:** `New(dockerBin)` + `BuildArgs(spec)` returning the full argument vector (binary first; `--cpus` via shortest round-trip float, `--memory <n>m`, container name `labpool-job-<job>-<attempt>`) and `Start(ctx, spec, emit) (*Process, error)`, which execs without `CommandContext` (so a shutdown cancel never kills the CLI), streams stdout/stderr line-wise through an internal `lineWriter` (per-line `LogLine` with timestamp and stream, partial-line flush on exit), and arms `timeout_s` as a `context.WithTimeout`: on `DeadlineExceeded` a watcher goroutine records `timedOut` and runs `docker kill <name>` best-effort, while parent-ctx cancel alone lets the job finish. `(*Process).Wait() (int, bool)` flushes output, joins the watcher, and maps the wait error to an exit code (`0` / own code / `-1`). `runner_test.go`: exact flag-vector pin (integer + fractional cpu) and two fake-`DOCKER_BIN` tests covering stream/exit plumbing (`exit 3`, both streams tagged) and the timeout kill (prompt termination asserted, ~1 s). `go build`, `go vet`, `gofmt -l`, `go test` clean.
 
-### Step 6 — `internal/report/reporter.go`
+### Step 6 — `internal/report/reporter.go` ✅ completed
 
 Buffer log lines; flush on the earlier of a 1-second timer or 64 KB; truncate lines > 8 KB. Job lease heartbeat every 5 s while running (409 → stop reporting for the attempt, DR-9). Final `complete` with `attempt_no`, `exit_code`, `timed_out`.
 
 **Why sixth:** depends only on the api client; consumes lines from the runner and is consumed by the scheduler.
 
-### Step 7 — `internal/scheduler` + `scheduler_test.go`
+**Done:** `New(client) *Reporter` plus the per-attempt lifecycle `Begin(jobID, attemptNo)` → `Emit(line)` → `Complete(exitCode, timedOut) error`. `Begin` resets the buffer and spawns two goroutines (1 s flush ticker + 64 KB wake channel; 5 s lease-heartbeat ticker) stopped by a `Complete`-closed channel and joined via `WaitGroup`. `Emit` matches the runner's `func(api.LogLine)` callback, truncates at 8 KB, appends under the mutex, and pokes the flush loop at the size cap; it drops lines when idle or lease-lost. `flush` swaps the buffer out under the lock and POSTs outside it (Emit never waits on the network), discarding the batch on lease-lost (DR-9) or logging+dropping on delivery failure — the heartbeat is the liveness signal. The heartbeat loop on 409 marks `lost`, discards the buffer, and ends reporting; `Complete` then returns `ErrLeaseLost` and posts nothing, otherwise posts `Result{attempt_no, exit_code, timed_out}` after the final flush. Verified with a temporary `httptest`-based suite under `go test -race` (batch ordering, 64 KB cap flush, 8 KB truncation, 409 → no events/complete afterwards) — removed after passing, since the plan's required suites are `runner` and `scheduler` (step 9). `go build ./...`, `go vet ./...`, `gofmt -l .`, `go test ./...` clean.
+
+### Step 7 — `internal/scheduler` + `scheduler_test.go` ✅ completed
 
 The orchestrator: poll every `POLL_INTERVAL` gated on `IsIdle()`; `204` → sleep; network/5xx → exponential backoff 5 → 10 → 20 → 40 → 60 s cap, reset on success; `200` → job mode (start runner, drain lines into reporter, renew lease, await exit, post complete, resume polling). Parse and log heartbeat/claim `commands` (only `cancel` exists, wired in M3).
 
 **Why seventh:** the last internal package — it wires nothing by importing; it receives client, runner, reporter, and idle watcher through constructor injection from `main`. `scheduler_test.go` covers backoff growth/reset and the claim/job-mode state transitions against a mocked API and runner.
+
+**Done:** `New(client, runner, reporter, idle, poll)` takes four consumer-side interfaces (`Client`, `Runner`+`Process`, `Reporter`, `IdleWatcher`) so `main` injects the concrete `api.Client`/`runner.Runner`/`report.Reporter`/`idle.IdleWatcher` and the tests fake all four — `*runner.Runner` needs a one-line adapter in `main` because its `Start` returns the concrete `*runner.Process`. `Run(ctx) error` starts the worker heartbeat on its own ticker (every `POLL_INTERVAL`, so job mode and backoff sleeps never starve the API's 30 s liveness sweep: `Load1` + `/proc/meminfo` `MemFree` + `active_jobs` + `is_idle`, pushed `commands` logged as unimplemented-until-M3) and drives `pollTick(ctx, failures)`: not idle → claim skipped, failures unchanged; `204` → reset to `POLL_INTERVAL`; retryable (network/5xx) → `failures++`, delay from `backoffDuration` (5 → 10 → 20 → 40 → 60 s cap) logged each time; any other 4xx → wrapped error returned by `Run` (fail fast on bad token/revoked worker); `200` → `executeJob` (`Begin` → `Start` with `reporter.Emit` → `Wait` → `Complete`; a start failure posts exit `-1` so the Begin/Complete pair closes and no lease is stranded; any `Complete` error, including `ErrLeaseLost` (DR-9), is logged and still resets backoff). `scheduler_test.go`: backoff table (0/1/2/3/4/5/6/50 failures → 0/5/10/20/40/60/60/60 s), reset on `204` and after a job, retryable growth, 401 → `Run` returns it, idle gate skips the claim, job-mode wiring (begin/start/drain/complete), start-failure `complete(-1)`, command dispatch logging, and a `Run` integration (claim → job → `204` → cancel returns nil) — API/runner/reporter/idle all faked, no network or Docker. Also fixed a pre-existing data race in `runner_test.go`'s emit callback (concurrent stdout/stderr appends; production's `reporter.Emit` was already mutex-protected). `go build`, `go vet`, `gofmt -l`, `go test -race ./...` clean.
 
 ### Step 8 — `cmd/worker/main.go`
 
