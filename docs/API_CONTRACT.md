@@ -1,0 +1,554 @@
+# API Contract
+
+The Job API is a single NestJS application. It exposes three groups of endpoints:
+
+- **Dashboard** (`/auth`, `/jobs`): used by the student and administrator web
+  interface. Authenticated with a JWT bearer token.
+- **Worker** (`/workers/:id/...`): used by the Go worker agent. Authenticated with
+  a worker bearer token plus the worker id in the path. These five routes are
+  fixed by `worker/internal/api/client.go` and must not change.
+- **Administration** (`/workers` management, `/images`): used by an administrator
+  session with the `ADMIN` role.
+
+Base URL in local development: `http://localhost:3000`. There is no version
+prefix, because adding one would break the existing Go client.
+
+## Conventions
+
+### Error envelope
+
+Every error uses one shape:
+
+```json
+{
+  "statusCode": 400,
+  "code": "VALIDATION_ERROR",
+  "message": "Request validation failed",
+  "details": [
+    { "field": "memory_mb", "message": "memory_mb must not exceed 8192" }
+  ]
+}
+```
+
+`details` is present for validation failures. `stack` is present only outside
+production.
+
+| Status | Meaning |
+|---|---|
+| 400 | Invalid request (validation, malformed id). |
+| 401 | Not authenticated, invalid token, or revoked session. |
+| 403 | Authenticated but not permitted (wrong role, revoked worker). |
+| 404 | Resource not found, including another student's job. |
+| 409 | State or lease conflict (not cancellable, stale attempt, image blocked). |
+| 413 | Request body too large (log batch above 64 KB). |
+| 429 | Rate limit exceeded. |
+| 500 | Unexpected server error. |
+
+### Codes
+
+`VALIDATION_ERROR`, `UNAUTHENTICATED`, `INVALID_CREDENTIALS`, `FORBIDDEN`,
+`NOT_FOUND`, `CONFLICT`, `LEASE_LOST`, `ATTEMPT_MISMATCH`, `INVALID_STATE`,
+`PAYLOAD_TOO_LARGE`, `RATE_LIMITED`, `IMAGE_NOT_ALLOWED`, `WORKER_NOT_APPROVED`,
+`DATABASE_ERROR`, `INTERNAL_ERROR`.
+
+---
+
+## Authentication
+
+### `POST /auth/login`
+
+Exchange credentials for an access token. Rate limited to 10 attempts per minute.
+
+Request:
+
+```json
+{ "email": "student@labpool.local", "password": "student_dev_password" }
+```
+
+Response `200`:
+
+```json
+{
+  "access_token": "eyJhbGciOi...",
+  "token_type": "Bearer",
+  "expires_in": 900,
+  "user": {
+    "id": "uuid",
+    "email": "student@labpool.local",
+    "display_name": "Development Student",
+    "role": "STUDENT"
+  }
+}
+```
+
+Errors: `401 INVALID_CREDENTIALS` for a wrong password, an unknown email, or a
+disabled account (indistinguishable on purpose); `429` when the limit is exceeded.
+
+```bash
+curl -s -X POST http://localhost:3000/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"student@labpool.local","password":"student_dev_password"}'
+```
+
+### `GET /auth/me`
+
+Returns the caller's profile. Requires a bearer token.
+
+```bash
+curl -s http://localhost:3000/auth/me -H "Authorization: Bearer $TOKEN"
+```
+
+Response `200`:
+
+```json
+{ "id": "uuid", "email": "student@labpool.local", "display_name": "Development Student", "role": "STUDENT" }
+```
+
+### `POST /auth/logout`
+
+Revokes the session behind the presented token. Response `204` (also when already
+revoked).
+
+```bash
+curl -s -X POST http://localhost:3000/auth/logout -H "Authorization: Bearer $TOKEN"
+```
+
+---
+
+## Jobs (student)
+
+All job routes require a bearer token. A student sees only their own jobs; an
+administrator sees all of them.
+
+### `POST /jobs`
+
+Submit a job. Response `202 Accepted`.
+
+Request:
+
+```json
+{
+  "image": "alpine:3",
+  "command": ["sh", "-c", "echo hello"],
+  "cpu": 1,
+  "memory_mb": 512,
+  "timeout_s": 300
+}
+```
+
+| Field | Validation |
+|---|---|
+| `image` | Must resolve to an `ALLOWLISTED` image. `image_digest` is accepted as an alternative. |
+| `command` | Array of 1 to 64 non-empty strings, each at most 4096 characters. |
+| `cpu` | Number, 0.5 to 4, in exact 0.5 increments (0.5, 1, 1.5, ...). |
+| `memory_mb` | Integer, 1 to 8192. |
+| `timeout_s` | Integer, 60 to 86400. |
+
+Response `202`:
+
+```json
+{ "job_id": "uuid", "status": "QUEUED" }
+```
+
+Errors: `409 IMAGE_NOT_ALLOWED` for an unknown or blocked image; `400
+VALIDATION_ERROR` for an out-of-range resource.
+
+```bash
+curl -s -X POST http://localhost:3000/jobs \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"image":"alpine:3","command":["sh","-c","echo hello"],"cpu":1,"memory_mb":512,"timeout_s":300}'
+```
+
+**Limitation (M0):** there is no input archive and no output relay. The current
+Go worker contract has neither input mounting nor output upload, so accepting an
+archive would promise something the pipeline cannot deliver. Both are deferred to
+M2.
+
+### `GET /jobs`
+
+List the caller's jobs, newest first.
+
+Query parameters: `limit` (1 to 100, default 20), `offset` (default 0), `status`
+(one of `QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `CANCELLED`).
+
+Response `200`:
+
+```json
+{
+  "items": [
+    {
+      "job_id": "uuid",
+      "status": "QUEUED",
+      "image": "alpine:3",
+      "command": ["sh", "-c", "echo hello"],
+      "cpu": 1,
+      "memory_mb": 512,
+      "timeout_s": 300,
+      "attempt_count": 0,
+      "max_attempts": 3,
+      "submitted_at": "2026-12-02T10:00:00.000Z",
+      "started_at": null,
+      "finished_at": null
+    }
+  ],
+  "total": 1,
+  "limit": 20,
+  "offset": 0
+}
+```
+
+### `GET /jobs/:id`
+
+One job with its owner, failure information and attempt history.
+
+Response `200`:
+
+```json
+{
+  "job_id": "uuid",
+  "status": "SUCCEEDED",
+  "image": "alpine:3",
+  "command": ["sh", "-c", "echo hello"],
+  "cpu": 1,
+  "memory_mb": 512,
+  "timeout_s": 300,
+  "attempt_count": 1,
+  "max_attempts": 3,
+  "submitted_at": "2026-12-02T10:00:00.000Z",
+  "started_at": "2026-12-02T10:00:02.000Z",
+  "finished_at": "2026-12-02T10:00:04.000Z",
+  "owner": { "id": "uuid", "email": "student@labpool.local", "display_name": "Development Student" },
+  "failure_reason": null,
+  "cancelled_at": null,
+  "image_digest": null,
+  "attempts": [
+    { "attempt_no": 1, "worker_id": "uuid", "status": "SUCCEEDED", "started_at": "...", "finished_at": "...", "exit_code": 0, "failure_reason": null }
+  ]
+}
+```
+
+`404 NOT_FOUND` for another student's job (not 403, so the API does not confirm
+that the id exists).
+
+### `GET /jobs/:id/logs` (Server-Sent Events)
+
+Streams events in chronological order, then pushes new ones as they arrive, and
+ends once the job is terminal. Optional `from` (ISO 8601) resumes after a
+timestamp.
+
+Each message is an SSE event of type `job-event`:
+
+```
+event: job-event
+data: {"id":"uuid","ts":"2026-12-02T10:00:05.000Z","attempt_no":1,"type":"LOG","stream":"STDOUT","text":"hello from the pool"}
+```
+
+A terminal `job-finished` event precedes the close. Only the owner and
+administrators may subscribe; an unauthorised request receives a normal 404 JSON
+response before any stream starts.
+
+```bash
+curl -N http://localhost:3000/jobs/$JOB_ID/logs -H "Authorization: Bearer $TOKEN"
+```
+
+### `GET /jobs/:id/logs/history`
+
+The non-streaming counterpart, returning stored events as JSON. Useful for tests
+and for a client that reconnects.
+
+Query parameters: an optional compound cursor (`after_ts`, `after_created_at`,
+`after_id`, all three together) and `limit` (1 to 1000, default 1000).
+
+```json
+{
+  "events": [
+    {
+      "id": "uuid",
+      "ts": "2026-12-02T10:00:00.000Z",
+      "attempt_no": null,
+      "type": "STATE",
+      "stream": null,
+      "text": "Job accepted and queued"
+    },
+    {
+      "id": "uuid",
+      "ts": "2026-12-02T10:00:05.000Z",
+      "attempt_no": 1,
+      "type": "LOG",
+      "stream": "STDOUT",
+      "text": "hello from the pool"
+    }
+  ],
+  "next_cursor": {
+    "after_ts": "2026-12-02T10:00:05.000Z",
+    "after_created_at": "2026-12-02T10:00:05.123Z",
+    "after_id": "uuid"
+  }
+}
+```
+
+Paging uses a **compound cursor** rather than a timestamp alone. Log lines from
+one worker batch routinely share a millisecond, so a timestamp-only cursor would
+drop or repeat them. Feed `next_cursor` straight back as the three query
+parameters to fetch the next page; a partial cursor is rejected with `400`.
+
+```bash
+curl -s "http://localhost:3000/jobs/$JOB_ID/logs/history?limit=2" -H "Authorization: Bearer $TOKEN"
+curl -s "http://localhost:3000/jobs/$JOB_ID/logs/history?after_ts=$TS&after_created_at=$CREATED&after_id=$ID" -H "Authorization: Bearer $TOKEN"
+```
+
+### `POST /jobs/:id/cancel`
+
+Cancels a **queued** job. Response `204`.
+
+- Already cancelled: `204` (idempotent).
+- Running: `409 INVALID_STATE`, because stopping a running container needs a
+  worker cancellation command that is not implemented (M3). The API does not
+  claim a container stopped when it did not.
+- Already finished: `409 INVALID_STATE`.
+
+```bash
+curl -s -X POST http://localhost:3000/jobs/$JOB_ID/cancel -H "Authorization: Bearer $TOKEN"
+```
+
+---
+
+## Workers (the Go agent)
+
+These endpoints implement exactly `worker/internal/api/client.go`. Every request
+carries `Authorization: Bearer <WORKER_TOKEN>`; the worker id is in the path. The
+token is verified against its stored HMAC in constant time, and the worker id in
+the path is cross-checked, so a token can only act as its own machine.
+
+### `POST /workers/:id/claim`
+
+Request: no body.
+
+Response `200` (a job is available):
+
+```json
+{
+  "job_id": "uuid",
+  "attempt_no": 1,
+  "image": "alpine:3",
+  "command": ["sh", "-c", "echo hello"],
+  "cpu": 1,
+  "memory_mb": 512,
+  "timeout_s": 300,
+  "lease_expires_at": "2026-12-02T10:00:15.000Z"
+}
+```
+
+Response `204` (nothing to do **right now**): no body. This covers an empty queue,
+a machine already running a job, a machine that is not idle, and a machine whose
+registered CPU or memory is smaller than the next queued job requires. They are
+deliberately indistinguishable because the Go scheduler treats any non-retryable
+claim error as fatal and exits, so "busy" or "too small" must look like "nothing
+available" rather than an error.
+
+Errors: `401` for a bad token; `403 WORKER_NOT_APPROVED` for a pending or revoked
+machine that tries to claim.
+
+**Contract note:** the field is `image`, not `image_digest`. When the allow-list
+row has a digest, the value returned is the digest-pinned reference
+(`alpine:3@sha256:...`), because the worker passes `image` straight to
+`docker run`. Returning a separate `image_digest` field would be ignored by the
+current worker, so the digest is folded into `image` instead.
+
+### `POST /workers/:id/heartbeat`
+
+Records machine health. A registered but not-yet-approved machine may heartbeat,
+so an administrator can see it come online.
+
+Request:
+
+```json
+{ "load1": 0.45, "mem_free_mb": 8000, "active_jobs": 1, "is_idle": false }
+```
+
+Response `200`:
+
+```json
+{ "commands": [] }
+```
+
+`commands` is always empty until cancellation lands in M3; it is returned rather
+than omitted because the worker decodes it unconditionally.
+
+### `POST /workers/:id/jobs/:jobId/heartbeat`
+
+Renews the lease on a running attempt.
+
+Request:
+
+```json
+{ "attempt_no": 1 }
+```
+
+Response `200`:
+
+```json
+{ "lease_expires_at": "2026-12-02T10:00:30.000Z" }
+```
+
+Errors: `409 LEASE_LOST` when the worker does not own the lease, the lease
+expired, or the job is no longer running; `409 ATTEMPT_MISMATCH` for a wrong
+attempt number. The worker treats `409` as "lease lost, stop reporting" (DR-9).
+
+### `POST /workers/:id/jobs/:jobId/events`
+
+Stores a batch of container output. Response `202`.
+
+Request:
+
+```json
+{
+  "attempt_no": 1,
+  "batch": [
+    { "ts": "2026-12-02T10:00:05Z", "stream": "stdout", "text": "Hello from Docker" },
+    { "ts": "2026-12-02T10:00:06Z", "stream": "stderr", "text": "Example error output" }
+  ]
+}
+```
+
+Response `202`:
+
+```json
+{ "accepted": 2 }
+```
+
+Limits: a batch above 64 KB returns `413`; a single line is truncated to 8 KB
+rather than rejected so one long line does not fail a whole batch; a job's total
+log storage is capped at 5 MB, after which one truncation marker is written and
+later batches are dropped. A stale attempt returns `409`; only `stdout` and
+`stderr` are accepted.
+
+Completion is refused when the lease has already expired (`409 LEASE_LOST`), so a
+late report cannot overwrite a newer attempt.
+
+### `POST /workers/:id/jobs/:jobId/complete`
+
+Reports the terminal result. Response `200`.
+
+Request:
+
+```json
+{ "attempt_no": 1, "exit_code": 0, "timed_out": false }
+```
+
+Outcome rules: `exit_code = 0` and `timed_out = false` means `SUCCEEDED`; a
+non-zero exit code or `timed_out = true` means `FAILED`, which is terminal (no
+retry, per implementation plan I-DR3). Only a lease lapse is retryable.
+
+A duplicate report of an already-finished attempt by the same worker is answered
+`200` (idempotent), so a retried POST is not mistaken for a lease loss. A
+different worker receives `409 LEASE_LOST`.
+
+The current worker sends no output manifest; none is required. A future version
+may add one without breaking this contract.
+
+---
+
+## Administration
+
+All routes require a session with the `ADMIN` role.
+
+### `GET /workers`
+
+Lists registered workers. Paginated (`limit`, `offset`), optional
+`approval_status`. Token hashes are never included.
+
+```json
+{
+  "items": [
+    {
+      "id": "uuid",
+      "hostname": "local-worker",
+      "approvalStatus": "APPROVED",
+      "runtimeStatus": "IDLE",
+      "agentVersion": "dev-seed",
+      "lastSeen": "2026-12-02T10:00:00.000Z",
+      "cpuTotal": 4,
+      "memTotal": 16384,
+      "isIdle": true,
+      "createdAt": "...",
+      "updatedAt": "...",
+      "revokedAt": null
+    }
+  ],
+  "total": 1,
+  "limit": 20,
+  "offset": 0
+}
+```
+
+### `POST /workers/:id/approve`
+
+Approves a pending worker. `204` on success and when already approved. `409` for a
+revoked worker (re-enrolment is required) or an unknown id (`404`).
+
+### `POST /workers/:id/revoke`
+
+Revokes a worker and deletes its leases. `204` on success and when already
+revoked. The in-flight attempt is reconciled by the reaper (M2), not silently
+marked finished.
+
+### `GET /images`
+
+Lists the image allow-list, including blocked entries. Paginated, optional
+`status`.
+
+### `POST /images`
+
+Adds an approved image. Response `201` with the created row; `409` if the name
+already exists.
+
+```json
+{ "name": "alpine:3", "digest": "sha256:...", "status": "ALLOWLISTED" }
+```
+
+`digest` and `status` are optional.
+
+### `PATCH /images/:id`
+
+Changes an existing image's allow-list status. Response `200` with the updated row.
+
+```json
+{ "status": "BLOCKED" }
+```
+
+`status` is one of `ALLOWLISTED` or `BLOCKED`. Blocking an image stops new
+submissions that use it, and it also makes the claim query skip jobs that were
+already queued against it, so an operator can withdraw a bad image without
+deleting history. Only `status` is mutable here: the name and digest identify the
+image and changing them would re-point historical jobs. `404` for an unknown id,
+`400` for an invalid status, `403` for a non-administrator.
+
+---
+
+## Health
+
+- `GET /health`: liveness, does not touch the database.
+- `GET /health/ready`: readiness, runs `SELECT 1`; returns `503` when the database
+  is unreachable.
+
+Both are unauthenticated.
+
+---
+
+## Connecting the existing Go worker
+
+The seed script registers a worker whose credentials match the worker's
+environment. Start the worker with:
+
+```bash
+API_URL=http://localhost:3000 \
+WORKER_ID=11111111-1111-4111-8111-111111111111 \
+WORKER_TOKEN=dev-worker-token-change-me \
+go run ./cmd/worker
+```
+
+The worker then polls `POST /workers/:id/claim` every `POLL_INTERVAL` (5 s by
+default), streams logs, renews its lease every 5 s, and reports completion. No
+change to the worker is required.

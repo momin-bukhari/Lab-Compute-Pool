@@ -1,0 +1,5 @@
+# .dockerignore excludes files from the build context sent to the Docker daemon.
+# Intended: keep the context to the worker module only — exclude VCS metadata (.git),
+# editor/OS noise, documentation and deploy assets outside worker/, test artifacts,
+# and any local binaries, so image builds are reproducible and never leak secrets.
+# See worker/README.md.

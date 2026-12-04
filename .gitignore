@@ -1,0 +1,95 @@
+# Root ignore rules for the Lab Compute Pool repository.
+#
+# This file is the single place that keeps generated, local and secret material
+# out of version control. The per-package files (api/.gitignore,
+# worker/.dockerignore) still exist for the rules that only make sense inside
+# their own directory, but anything that applies to the whole repository belongs
+# here.
+
+# -----------------------------------------------------------------------------
+# Dependencies
+# -----------------------------------------------------------------------------
+node_modules/
+**/node_modules/
+.pnp
+.pnp.js
+
+# -----------------------------------------------------------------------------
+# Build output
+# -----------------------------------------------------------------------------
+dist/
+build/
+out/
+**/dist/
+**/build/
+*.tsbuildinfo
+**/*.tsbuildinfo
+
+# Go build output (the worker ships binaries named after their command)
+worker/worker
+worker/mockapi
+worker/bin/
+
+# -----------------------------------------------------------------------------
+# Environment and secrets
+# -----------------------------------------------------------------------------
+# Real environment files are never committed. The templates are explicitly kept.
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+
+# Local database and key material
+*.pem
+*.key
+*.p12
+pgdata/
+pg.log
+
+# -----------------------------------------------------------------------------
+# Logs
+# -----------------------------------------------------------------------------
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+**/server.log
+
+# -----------------------------------------------------------------------------
+# Test and coverage output
+# -----------------------------------------------------------------------------
+coverage/
+**/coverage/
+.nyc_output/
+*.lcov
+
+# -----------------------------------------------------------------------------
+# Caches
+# -----------------------------------------------------------------------------
+.cache/
+**/.cache/
+.eslintcache
+.jest-cache/
+.npm/
+
+# -----------------------------------------------------------------------------
+# Editor and operating-system noise
+# -----------------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo
+
+# -----------------------------------------------------------------------------
+# Tooling state for this environment and local assignment material
+# -----------------------------------------------------------------------------
+.commandcode/
+Assignment1_Lab_Compute_Pool.docx

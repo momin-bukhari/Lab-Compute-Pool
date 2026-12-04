@@ -1,0 +1,19 @@
+node_modules/
+dist/
+coverage/
+.git/
+.gitignore
+*.log
+# Real environment files must never enter the build context: they hold the JWT
+# secret and the worker pepper. Only the documented template is shipped.
+.env
+.env.*
+!.env.example
+test/
+**/*.spec.ts
+**/*.test.ts
+jest.config.js
+eslint.config.mjs
+README.md
+Dockerfile
+.dockerignore

@@ -1,0 +1,184 @@
+# Local development stack for the Lab Compute Pool.
+#
+# Two ways to use this file:
+#
+#   docker compose -f deploy/compose.local.yml up --build
+#       PostgreSQL 16 + the NestJS API (migrations run at start). This is the
+#       backend development stack; the API is reachable on http://localhost:3000.
+#
+#   docker compose -f deploy/compose.local.yml --profile worker up --build
+#       Adds the Go mock API and the worker agent on top, so the worker team's
+#       local demonstration still works unchanged (the mock API is served on
+#       :8080, the worker claims from it and spawns sibling job containers).
+#
+# The worker services live behind a profile on purpose: they are not part of the
+# backend development loop, and starting them by default would compete with the
+# real API for port 3000 and with each other for the Docker socket.
+#
+# PostgreSQL is bound to the loopback interface only, so it is reachable from the
+# host for `npm run prisma:migrate` but not from the network.
+
+services:
+  # ---------------------------------------------------------------------------
+  # Database
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: labpool-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: labpool
+      POSTGRES_PASSWORD: labpool_dev
+      POSTGRES_DB: labpool
+    ports:
+      # Loopback only: never expose the database beyond the host. Inside the
+      # compose network the API reaches it as `postgres:5432`.
+      - '127.0.0.1:5432:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      # `pg_isready` returns success only once the server accepts connections, so
+      # the API's depends_on condition is a real readiness gate rather than a
+      # guess based on elapsed time.
+      test: ['CMD-SHELL', 'pg_isready -U labpool -d labpool']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # Backend API
+  # ---------------------------------------------------------------------------
+  api:
+    build:
+      context: ../api
+      dockerfile: Dockerfile
+    container_name: labpool-api
+    restart: unless-stopped
+    depends_on:
+      # The database must accept connections before anything reads the schema.
+      postgres:
+        condition: service_healthy
+      # The API must not start until migrations have been applied and the seed has
+      # committed. `service_completed_successfully` waits for the one-off to exit
+      # with status 0, so a failed migration or seed stops the API from coming up
+      # against a half-built schema instead of failing later on the first request.
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      NODE_ENV: development
+      PORT: 3000
+      # `postgres` is the compose service name, resolved by Docker's internal DNS.
+      DATABASE_URL: postgresql://labpool:labpool_dev@postgres:5432/labpool
+      # Development values only. The application refuses to start with these in
+      # production (see src/config/env.validation.ts).
+      JWT_SECRET: local_development_jwt_secret_replace_in_production_please
+      JWT_EXPIRES_IN: 15m
+      CORS_ORIGIN: http://localhost:5173
+      WORKER_TOKEN_PEPPER: local_development_worker_pepper_replace_in_production
+      # Seed accounts, created by the one-off `seed` service below.
+      SEED_ADMIN_EMAIL: admin@labpool.local
+      SEED_ADMIN_PASSWORD: admin_dev_password
+      SEED_STUDENT_EMAIL: student@labpool.local
+      SEED_STUDENT_PASSWORD: student_dev_password
+      # The worker registered by the seed script. The existing Go worker connects
+      # with exactly these values.
+      DEV_WORKER_ID: 11111111-1111-4111-8111-111111111111
+      DEV_WORKER_TOKEN: dev-worker-token-change-me
+      DEV_WORKER_HOSTNAME: local-worker
+      DEV_WORKER_CPU_TOTAL: 4
+      DEV_WORKER_MEM_TOTAL: 16384
+    ports:
+      - '3000:3000'
+    healthcheck:
+      # The readiness probe also verifies the database connection, so a container
+      # reported healthy can actually serve requests.
+      test:
+        [
+          'CMD-SHELL',
+          'node -e "fetch(\"http://127.0.0.1:3000/health/ready\").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"',
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ---------------------------------------------------------------------------
+  # One-off database setup
+  # ---------------------------------------------------------------------------
+  # Applies migrations and seeds development rows, then exits. Kept separate from
+  # the API service so a restart never re-runs the seed, and so the long-running
+  # process has a single, obvious job (serve requests).
+  migrate:
+    build:
+      context: ../api
+      dockerfile: Dockerfile
+      # The seed script runs through ts-node, which is a dev dependency and is
+      # therefore absent from the runtime stage. Building the earlier stage gives
+      # this one-off the compiler and the Prisma CLI it needs, while the long-lived
+      # `api` service keeps the lean production image.
+      target: build
+    container_name: labpool-migrate
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgresql://labpool:labpool_dev@postgres:5432/labpool
+      WORKER_TOKEN_PEPPER: local_development_worker_pepper_replace_in_production
+      SEED_ADMIN_EMAIL: admin@labpool.local
+      SEED_ADMIN_PASSWORD: admin_dev_password
+      SEED_STUDENT_EMAIL: student@labpool.local
+      SEED_STUDENT_PASSWORD: student_dev_password
+      DEV_WORKER_ID: 11111111-1111-4111-8111-111111111111
+      DEV_WORKER_TOKEN: dev-worker-token-change-me
+    # `migrate deploy` applies pending migrations only, and the seed is
+    # idempotent, so running this service on every `up` is safe.
+    command: ['sh', '-c', 'npx prisma migrate deploy && npm run db:seed']
+    restart: 'no'
+
+  # ---------------------------------------------------------------------------
+  # Worker demo (opt-in: docker compose --profile worker)
+  # ---------------------------------------------------------------------------
+  # These two services reproduce the worker team's local demonstration and are
+  # not modified from their intent. They use the Go module's own Dockerfile, and
+  # the mock API is what the worker claims from, so nothing here depends on the
+  # NestJS backend.
+  mock-api:
+    profiles: ['worker']
+    build:
+      context: ../worker
+      dockerfile: Dockerfile
+    container_name: labpool-mock-api
+    command: ['/usr/local/bin/mockapi']
+    environment:
+      # Must match the worker's WORKER_TOKEN below, because the mock API enforces
+      # the bearer token when it is set.
+      WORKER_TOKEN: dev-worker-token-change-me
+    ports:
+      - '8080:8080'
+
+  worker:
+    profiles: ['worker']
+    build:
+      context: ../worker
+      dockerfile: Dockerfile
+    container_name: labpool-worker
+    command: ['/usr/local/bin/worker']
+    depends_on:
+      - mock-api
+    environment:
+      API_URL: http://mock-api:8080
+      WORKER_ID: 11111111-1111-4111-8111-111111111111
+      WORKER_TOKEN: dev-worker-token-change-me
+      POLL_INTERVAL: 5s
+      # Leave the idle gate off for the demo so the machine claims immediately.
+      IDLE_GATE: 'false'
+      # The agent shells out to the Docker CLI; the socket mount below makes the
+      # host daemon reachable, so job containers appear as host siblings.
+      DOCKER_BIN: docker
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+
+volumes:
+  postgres_data:

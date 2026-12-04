@@ -1,0 +1,19 @@
+node_modules/
+dist/
+coverage/
+
+# Environment files: templates are committed, real values are not.
+.env
+.env.local
+.env.*.local
+!.env.example
+
+*.log
+npm-debug.log*
+
+.DS_Store
+Thumbs.db
+
+# Prisma local artefacts
+prisma/*.db
+prisma/*.db-journal
