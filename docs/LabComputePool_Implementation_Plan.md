@@ -1,5 +1,6 @@
 # Lab Compute Pool — Implementation Plan
 
+**Course:** SE-315 Cloud Computing · **Track A: Solutions for Cloud**
 **Basis:** `LabComputePool_Architecture.md` (decision records DR-1…DR-10) and the user-interaction walkthrough (`LabComputePool_User_Interaction_Plan.md`)
 **Status:** Build plan — decisions finalized; milestones, module contracts, states, tests, and the $0 deployment.
 **Companions:** the architecture report says *why* the system is shaped this way; the walkthrough says *what using it feels like*; this document says *how it gets built* — where to start, module inputs/outputs, responsibilities, states, and the tests that prove each step.
