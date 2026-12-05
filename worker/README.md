@@ -167,12 +167,20 @@ Retry semantics are **machine failure only** (implementation plan I-DR3): exit �
 | `internal/idle/idle.go` | `package idle` | Idle detection. M0 stub: reads `/proc/loadavg` for the heartbeat payload and reports idle unconditionally. Real gate (no interactive session **and** `load1` sustained < threshold for 10 min) arrives with DR-7 behind `IDLE_GATE`. |
 | `go.mod` | module `labpool/worker` | Module definition: `go 1.25`, standard library only — zero external dependencies by design (the worker ships as a static binary to lab machines). |
 | `go.sum` | checksums | Empty: the module currently has no external dependencies. Maintained exclusively by the `go` tool; supports no comments and must not be hand-edited. |
-| `Dockerfile` | OCI image | Multi-stage build: `golang:1.25-alpine` compiles both binaries (`cmd/worker`, `cmd/mockapi`); `alpine:3` + `docker-cli` runtime (the agent shells out to the Docker CLI; `internal/runner` owns the flags). One image, two commands — selected by the `command` in `deploy/compose.local.yml`. |
-| `.dockerignore` | build context | Excludes everything outside the worker module from the image build context (VCS metadata, docs, deploy assets, editor/OS noise). |
+| `Dockerfile` | OCI image | Multi-stage build with three targets. `build` (`golang:1.25-alpine`) compiles both binaries (`cmd/worker`, `cmd/mockapi`) with `CGO_ENABLED=0 -trimpath -ldflags="-s -w"` into static, stripped binaries. `standalone` (`FROM scratch`) emits the bare `worker` binary for lab machines that do not run the agent in a container. `runtime` (`alpine:3 AS runtime`, the default target) adds `docker-cli` — the agent shells out to the Docker CLI, `internal/runner` owns the flags — and places both binaries in `/usr/local/bin`. One image, two commands, selected by the `command` in `deploy/compose.local.yml`. |
+| `.dockerignore` | build context | Trims the image build context (which is the worker module itself): VCS metadata, `*.md` documentation, editor/OS noise, local `worker`/`mockapi` build artefacts, and credential files. Every file the Dockerfile copies survives the filter. |
 
 ## Packaging & local demo
 
 `go build ./...` produces two binaries (`cmd/worker`, `cmd/mockapi`). For local demonstration, `deploy/compose.local.yml` at the repository root runs both from the single image: the mock API on `:8080`, and the worker with `/var/run/docker.sock` mounted so job containers appear as siblings on the host (`docker ps` shows `labpool-job-*`). Required environment for the worker: `API_URL`, `WORKER_TOKEN`, `WORKER_ID`, optional `POLL_INTERVAL`, `IDLE_GATE`, `DOCKER_BIN`.
+
+The lab machines that do not run the agent in a container take the standalone binary instead:
+
+```sh
+docker build --platform linux/amd64 --target standalone \
+  --output type=local,dest=dist worker/
+# -> dist/worker, a static linux/amd64 binary with no runtime dependencies
+```
 
 ## Testing
 

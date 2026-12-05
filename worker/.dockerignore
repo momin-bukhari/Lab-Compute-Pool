@@ -1,5 +1,41 @@
 # .dockerignore excludes files from the build context sent to the Docker daemon.
-# Intended: keep the context to the worker module only — exclude VCS metadata (.git),
-# editor/OS noise, documentation and deploy assets outside worker/, test artifacts,
-# and any local binaries, so image builds are reproducible and never leak secrets.
+# The context is the worker module itself — deploy/compose.local.yml uses
+# `context: ../worker` — so these rules keep it to the module's sources and
+# keep local artefacts, editor state, and credentials out of the image.
+#
 # See worker/README.md.
+
+# VCS metadata. The repository's .git lives above this directory, but a
+# standalone checkout of the module would carry one.
+.git
+.gitignore
+.gitattributes
+
+# Documentation is not needed to compile the binaries.
+*.md
+
+# Editor and OS noise.
+.vscode
+.idea
+*.swp
+.DS_Store
+
+# Local build output and test artefacts. `go build ./cmd/worker` run in this
+# directory drops a `worker` binary here, and `go build ./cmd/mockapi` a
+# `mockapi`; sending them to the daemon would only bloat the context.
+# The patterns are anchored at the context root, so they never touch
+# `cmd/worker` or `cmd/mockapi`.
+/worker
+/mockapi
+/bin
+/dist
+*.test
+*.out
+
+# Secrets must never reach the daemon. The agent reads its configuration from
+# the environment (API_URL, WORKER_TOKEN, WORKER_ID), so no credential file
+# is ever needed inside the image.
+*.env
+.env
+*.pem
+*.key
