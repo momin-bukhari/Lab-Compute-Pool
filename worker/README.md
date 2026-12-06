@@ -177,7 +177,7 @@ Retry semantics are **machine failure only** (implementation plan I-DR3): exit â
 
 ## Packaging & local demo
 
-`go build ./...` produces two binaries (`cmd/worker`, `cmd/mockapi`). For local demonstration, `deploy/compose.local.yml` at the repository root runs both from the single image: the mock API on `:8080`, and the worker with `/var/run/docker.sock` mounted so job containers appear as siblings on the host (`docker ps` shows `labpool-job-*`). Required environment for the worker: `API_URL`, `WORKER_TOKEN`, `WORKER_ID`, optional `POLL_INTERVAL`, `IDLE_GATE`, `DOCKER_BIN`.
+`go build ./...` produces two binaries (`cmd/worker`, `cmd/mockapi`). For local demonstration, `deploy/compose.local.yml` at the repository root runs both from the single image: the mock API published on host port `8082` (it still listens on `:8080` inside the container, and the worker reaches it as `mock-api:8080` over the compose network), and the worker with `/var/run/docker.sock` mounted so job containers appear as siblings on the host (`docker ps` shows `labpool-job-*`). Required environment for the worker: `API_URL`, `WORKER_TOKEN`, `WORKER_ID`, optional `POLL_INTERVAL`, `IDLE_GATE`, `DOCKER_BIN`.
 
 The lab machines that do not run the agent in a container take the standalone binary instead:
 

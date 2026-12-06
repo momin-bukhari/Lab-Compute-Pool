@@ -17,6 +17,8 @@ import { PrismaService } from '../database/prisma.service';
 export type JobWithRelations = Job & {
   image: Image;
   user: { id: string; email: string; displayName: string };
+  /** The most recent attempt, when the job has been dispatched at least once. */
+  attempts: Array<{ workerId: string }>;
 };
 
 /**
@@ -36,6 +38,14 @@ export interface LogCursor {
 const jobDetailInclude = {
   image: true,
   user: { select: { id: true, email: true, displayName: true } },
+  // The most recent attempt only. A job list row shows the machine the job is
+  // on, and loading every historical attempt would make the list proportional to
+  // the number of retries rather than to the number of jobs.
+  attempts: {
+    orderBy: { attemptNo: 'desc' },
+    take: 1,
+    select: { workerId: true },
+  },
 } satisfies Prisma.JobInclude;
 
 @Injectable()

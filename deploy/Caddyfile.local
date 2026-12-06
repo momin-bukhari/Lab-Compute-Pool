@@ -1,0 +1,38 @@
+# Caddy configuration for the local Lab Compute Pool stack.
+#
+# Caddy is the single origin the browser talks to. It serves the dashboard and
+# proxies the API from the same host and port, so the browser never makes a
+# cross-origin request and the application needs no CORS configuration at all.
+#
+# The Caddyfile for the free-tier deployment, with HTTPS and a real domain, is
+# deliberately not this file: that one terminates TLS and is part of the
+# deployment work that comes after the vertical slice.
+
+{
+	# The local stack serves plain HTTP on a high port. There is no certificate
+	# authority involved and nothing to administer.
+	auto_https off
+	admin off
+}
+
+:8080 {
+	encode gzip
+
+	# Strip /api before forwarding because NestJS mounts routes at the root.
+	handle_path /api/* {
+		reverse_proxy api:3000 {
+			# The log tail is a Server-Sent Events stream. Caddy buffers a
+			# proxied response by default, which would hold the transcript back
+			# and deliver it in bursts. A flush interval of -1 turns the
+			# buffering off, so each line reaches the browser as the job
+			# produces it.
+			flush_interval -1
+		}
+	}
+
+	# Everything else is the dashboard. It is served by the nginx container,
+	# which owns the application shell and the static assets.
+	handle {
+		reverse_proxy dashboard:80
+	}
+}

@@ -20,6 +20,15 @@ export interface JobSummary {
   submitted_at: string;
   started_at: string | null;
   finished_at: string | null;
+  /**
+   * The machine that holds the most recent attempt, or null when the job has
+   * never been dispatched.
+   *
+   * The id is returned rather than a hostname because a hostname is a property
+   * of the pool's membership, not of the job: a client resolves it against the
+   * worker catalog, which is the same source of truth the attempts table uses.
+   */
+  worker_id: string | null;
 }
 
 /** One attempt inside a job detail response. */

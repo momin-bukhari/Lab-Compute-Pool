@@ -12,16 +12,16 @@ Verified by reading the code, not the plans.
 
 | Component | State | Evidence |
 |---|---|---|
-| Job API (NestJS) | **Complete for the happy path.** 22 of 22 contract endpoints implemented. Argon2id + JWT sessions, job submission, `FOR UPDATE SKIP LOCKED` claim, lease renewal, log ingest, SSE, admin approve/revoke, image allow-list. | `api/src/**`, `api/prisma/schema.prisma` (9 models, 4 migrations) |
+| Job API (NestJS) | **Complete for the happy path.** 22 of 22 contract endpoints implemented, plus the two student-facing catalog endpoints added in Stage 1. Argon2id + JWT sessions, job submission, `FOR UPDATE SKIP LOCKED` claim, lease renewal, log ingest, SSE, admin approve/revoke, image allow-list. | `api/src/**`, `api/prisma/schema.prisma` (9 models, 4 migrations) |
 | Worker agent (Go) | **Complete M0 skeleton.** Typed client matching all 5 worker endpoints exactly, poll loop with backoff, hardened `docker run` flag set pinned by a test, log streaming/batching, lease heartbeat, timeout kill, mock API. | `worker/internal/**`, `worker/README.md` |
-| Tests | 5 unit + 10 integration suites; integration suites skip themselves without `TEST_DATABASE_URL`. Worker has `runner`, `scheduler`, `api`, `report` and `config` suites. | `api/test/`, `worker/internal/*_test.go` |
-| **Dashboard** | **Does not exist.** No `dashboard/` directory, no frontend source anywhere. | repo root listing |
-| **Real API ↔ worker** | **Never wired.** `deploy/compose.local.yml` only runs the worker against the **mock** API, under a profile. | `deploy/compose.local.yml:147-181` |
-| Deployment | Only `compose.local.yml`. No `compose.yml`, no `Caddyfile`, no CI. | `deploy/` |
+| Tests | 5 API unit suites and 12 API integration suites. The integration suites require `TEST_DATABASE_URL`. Worker has `runner`, `scheduler`, `api`, `report` and `config` suites. The dashboard has 11 unit tests for the SSE parser. | `api/test/`, `worker/internal/*_test.go`, `dashboard/src/api/sse.test.ts` |
+| **Dashboard** | **Exists as of Stage 1.** React 19 + Vite 6 SPA in `dashboard/`: sign in, submit, job list, job detail with a live log tail and an attempts table. Served by nginx behind Caddy. | `dashboard/src/**` |
+| **Real API ↔ worker** | `worker-live` targets the real API under the `live` profile. The `worker` profile runs the mock API demonstration. | `deploy/compose.local.yml` |
+| Deployment | `compose.local.yml` with the dashboard and Caddy added in Stage 1. No `compose.yml` for the free-tier VM, no `Caddyfile` for it, no CI. | `deploy/` |
 
 ### The gaps that matter for an MVP, in severity order
 
-G1, G2 and G3 were closed in Stage 0 (see §3). The rest are still open.
+Stage 0 closed G1–G3. Stage 1 closed G5 and G6. G4 is tracked in Stage 2.
 
 | # | Gap | Consequence |
 |---|---|---|
@@ -29,8 +29,8 @@ G1, G2 and G3 were closed in Stage 0 (see §3). The rest are still open.
 | **G2** | **Worker log batches are sized wrong.** `worker/internal/report/reporter.go` counts *text* bytes against a 64 KB cap; the API measures the *serialised body* (`api/src/workers/workers.service.ts:200`) and the worker also has no line cap against the API's `ArrayMaxSize(2048)`. | 413 / 400 → the whole batch is dropped. Logs silently vanish. ✅ **Fixed (S0.2):** the batch is sized by what it weighs on the wire — ≤512 lines and a 60 KB serialised body — and an oversized burst is split rather than dropped. |
 | **G3** | **429 and 403 kill the worker.** `api.IsRetryable` treats only network errors and 5xx as retryable; the scheduler exits the process on any other 4xx. A 403 on `claim` is what a *pending, not-yet-approved* worker gets — so the worker dies before it can ever be approved. | Worker crash-loops. 429 is realistic: the global throttle is 300 req/min **per IP**, and lab machines share a campus NAT. ✅ **Fixed (S0.3):** `429` is retryable; a 403 on claim waits for approval (heartbeat kept alive, claim retried every 30 s); a 403 on heartbeat means revoked and ends the run. |
 | **G4** | **No lease reaper.** Nothing sweeps expired leases, so `AttemptStatus.LOST` is never written and `max_attempts=3` is unreachable. A job whose machine dies stays `RUNNING` forever. | The assignment's "retry up to three times" objective is unimplemented. The API's own comments say so (`api/src/admin/admin.service.ts:79`). |
-| **G5** | **No student-facing image list.** `GET /images` is admin-only (`api/src/admin/admin.controller.ts:99`, class-level `@Roles(ADMIN)`), so a student UI cannot populate an image picker. | The submit form has nothing to show. |
-| **G6** | **SSE needs a bearer token, so `EventSource` cannot be used.** The log stream is behind `JwtAuthGuard` (`api/src/jobs/jobs.controller.ts:113`) and `EventSource` cannot set an `Authorization` header. | A naive dashboard implementation silently never receives logs. Needs a `fetch` + `ReadableStream` SSE reader. |
+| **G5** | **No student-facing image list.** `GET /images` is admin-only (`api/src/admin/admin.controller.ts:99`, class-level `@Roles(ADMIN)`), so a student UI cannot populate an image picker. | The submit form has nothing to show. ✅ **Fixed (S1.2):** `GET /catalog/images` returns the allow-listed images to any authenticated caller, and `GET /catalog/workers` does the same for the machines in the pool. |
+| **G6** | **SSE needs a bearer token, so `EventSource` cannot be used.** The log stream is behind `JwtAuthGuard` (`api/src/jobs/jobs.controller.ts:113`) and `EventSource` cannot set an `Authorization` header. | A naive dashboard implementation silently never receives logs. Needs a `fetch` + `ReadableStream` SSE reader. ✅ **Fixed (S1.4):** `dashboard/src/api/sse.ts` reads the stream with `fetch` and a `ReadableStream`, with a tested frame parser. |
 
 ### Also present, but not MVP blockers
 
@@ -52,7 +52,7 @@ G1, G2 and G3 were closed in Stage 0 (see §3). The rest are still open.
 
 | # | Criterion | How it is shown |
 |---|---|---|
-| **E1** | One command starts the whole thing | `docker compose -f deploy/compose.local.yml up --build -d` → dashboard on one URL |
+| **E1** | One command starts the whole thing | `docker compose -f deploy/compose.local.yml --profile live up --build -d` → dashboard on one URL with the real worker running |
 | **E2** | The happy path works end to end | Student logs in, submits the hello script, job goes `QUEUED → RUNNING → SUCCEEDED`, live logs appear in the browser, exit code 0 shown |
 | **E3** | A machine failure is survivable | Stop the worker mid-job → within ~20 s the job returns to `QUEUED` → restart the worker → attempt 2 runs and succeeds. The detail page shows attempt 1 `LOST`, attempt 2 `SUCCEEDED` |
 | **E4** | Isolation is real, not claimed | A script that tries `wget https://example.com` fails → proves `--network none`. A script printing `id -u` prints `1000` → proves non-root |
@@ -145,11 +145,15 @@ Nothing in Stage 1 is worth building until the worker can talk to the real API w
 
 ### Stage 1 — The product surface
 
-**S1.1 — Scaffold `dashboard/`.**
+> **Status — complete.** S1.1–S1.6 are implemented and reviewed. The API and dashboard builds and lint checks passed, along with 68 API unit tests, 107 API integration tests against a disposable PostgreSQL database, and 11 dashboard SSE parser tests.
+>
+> A Chrome smoke test used the built dashboard via Vite preview and the real API. It verified sign-in, session restoration, catalog selection, job submission, live stdout and stderr, a completed attempt with the machine hostname and exit code 0, queued cancellation, and sign-out. The smoke test drove claim, event reporting, and completion through the worker HTTP endpoints. The Compose launch and real Docker job execution in E1 and E2 still need a Docker host.
+
+**S1.1 — Scaffold `dashboard/`.** ✅
 
 Stack: **React 19 + Vite 6 + TypeScript 5 + Tailwind CSS v4 + React Router 7 + TanStack Query 5.**
 
-This resolves a contradiction in the project's own docs: `docs/LabComputePool_Implementation_Plan.md` §2 says "plain JS or Vue — no build ceremony" while §9.2/§9.6 say "React build" serving `dashboard/dist`. React + Vite satisfies the §9.2 contract (a `dist/` build that Caddy/nginx can serve with SPA fallback) and matches the `dashboard/src/components/Layout.tsx` path already open in the editor. **The §2 line in the plan should be corrected to match.**
+`docs/LabComputePool_Implementation_Plan.md` §2 records React and Vite as the dashboard stack. The `dashboard/dist` build supports the SPA fallback in §9.2 and §9.6.
 
 ```
 dashboard/
@@ -172,7 +176,9 @@ dashboard/
 
 `vite.config.ts` proxies `/api` → `http://localhost:3000` so the browser sees one origin in dev. `CORS_ORIGIN` in `deploy/compose.local.yml` is already `http://localhost:5173`, matching the Vite dev port — no CORS change needed.
 
-**S1.2 — New student-facing catalog endpoints.**
+*Done:* the tree above is what was built, with three additions. `lib/` holds `format.ts` (every machine-readable value is formatted in one place), `constants.ts` (the API's own limits and the starter scripts) and `useNow.ts` (a ticking clock, so a relative timestamp is not read from the clock during a render). The design tokens live in `src/index.css` as Tailwind v4 `@theme` variables, so the palette, the type scale and the radii are defined once and cannot drift at a call site.
+
+**S1.2 — New student-facing catalog endpoints.** ✅
 `GET /images` is admin-only, so the image picker needs its own read path. Rather than making the admin route role-dependent (the admin controller is root-mounted with a class-level `@Roles(ADMIN)`), add a small module:
 
 | Endpoint | Response | Notes |
@@ -182,7 +188,13 @@ dashboard/
 
 New files: `api/src/catalog/{catalog.module.ts, catalog.controller.ts, catalog.service.ts, catalog.repository.ts, dto/catalog.dto.ts}`; register in `api/src/app.module.ts`. Reuse the `ImagePublicRow` / `WorkerPublicRow` column lists already in `api/src/admin/admin.repository.ts` so no new shape is invented.
 
-**S1.3 — Auth, list, submit, cancel.**
+*Done:* the module exists with the documented paths and the documented responses, and `api/test/catalog/catalog.integration.spec.ts` covers the filters (a blocked image is absent, a pending and a revoked machine are absent), the response shape and the 401 for an unauthenticated caller.
+
+The dashboard reads all catalog pages for the image picker, machine names, and pool counts.
+
+*Done, and widened by one:* the job list now also carries `worker_id`, the machine holding the job's most recent attempt. Without it the jobs table cannot show the **MACHINE** column that the design calls for, and the only way to get it would have been a detail request per row. The id is returned rather than a hostname because a hostname belongs to the pool's membership, not to the job: the dashboard resolves it against `/catalog/workers`, which is the same source of truth the attempts table uses.
+
+**S1.3 — Auth, list, submit, cancel.** ✅
 - **Login** (`/login`): `POST /auth/login` → store `access_token` in `localStorage`; `GET /auth/me` on boot to validate; `POST /auth/logout` on sign-out. Any `401` clears the token and redirects to `/login`.
 - **Jobs list** (`/jobs`): `GET /jobs?limit=50&offset=0&status=` → table with status chip, image, `cpu`/`memory_mb`, `submitted_at`, elapsed time, attempt count. Poll every 3 s while any job is `QUEUED` or `RUNNING` (TanStack Query `refetchInterval`). A job with `status=QUEUED && attempt_count>0` displays as **retrying** — derived, no schema change.
 - **Submit** (`/jobs/new`): image `<select>` from `/catalog/images`; **script `<textarea>` → `command: ["sh", "-c", <script>]`**; `cpu` (0.5–4, step 0.5); `memory_mb`; `timeout_s`. Submit → `202 {job_id}` → navigate to `/jobs/:id`.
@@ -193,7 +205,11 @@ New files: `api/src/catalog/{catalog.module.ts, catalog.controller.ts, catalog.s
     - `wget -qO- https://example.com || echo "no network — expected"` — proves `--network none`
 - **Cancel**: `POST /jobs/:id/cancel` → 204 while `QUEUED`; on 409 render "running jobs cannot be cancelled yet" rather than a generic failure.
 
-**S1.4 — Live log tail over a `fetch`-based SSE reader.** *(the subtle one)*
+*Done:* all four are implemented. The 401 handling is in one place: the fetch wrapper clears the stored token and raises an event that the auth provider listens for, so a session the server has rejected stops looking signed in everywhere, not only on the page that happened to make the request.
+
+*Done, with one honest departure:* the design also asks for a fair-share note under RESOURCES ("you can run 2 jobs at a time … capped at 25% of pool CPU"). Fair-share admission is deferred (§4) and is **not** enforced by the API, so the form does not claim a cap it does not enforce. It says what is true instead: the pool schedules whole jobs, so a large request waits longer than a small one.
+
+**S1.4 — Live log tail over a `fetch`-based SSE reader.** ✅
 `EventSource` cannot send an `Authorization` header, so it cannot authenticate against `GET /jobs/:id/logs`. Implement `api/sse.ts` as a `fetch` + `ReadableStream` reader:
 
 ```ts
@@ -212,13 +228,23 @@ The API emits `event: job-event` with a `JobEventDto` payload, and `event: job-f
 
 `LogViewer.tsx` renders `type=LOG` lines coloured by `stream` (`STDOUT`/`STDERR`) and `type=STATE` lines as system markers, auto-scrolling with a "pause on scroll" affordance.
 
-**S1.5 — Job detail.** `GET /jobs/:id` → status, image, resources, `failure_reason`, and an **attempts table** (`attempt_no`, worker hostname resolved via `/catalog/workers`, `status`, `exit_code`, `failure_reason`). The attempts table is what makes E3 legible.
+*Done:* `src/api/sse.ts` implements the reader exactly as sketched. The frame parser is a separate class (`SseParser`) rather than a function buried in the reader, because the boundaries a network read produces are the part that is easy to get wrong: a frame split across chunks, a multi-line `data:` field, a comment line, CRLF endings. `src/api/sse.test.ts` covers those cases — 11 tests.
 
-**S1.6 — Serve it.** Add `dashboard` and `caddy` services to `deploy/compose.local.yml`:
+*Done, and one addition:* a dropped connection is retried with a backoff. The server replays the whole history when no cursor is supplied, so a reconnect re-delivers everything; the client therefore recognises events it has already seen by their identifier and shows them once. The client cannot build the compound cursor the API's resume parameter needs, because the event payload does not carry `created_at`.
+
+**S1.5 — Job detail.** ✅ `GET /jobs/:id` → status, image, resources, `failure_reason`, and an **attempts table** (`attempt_no`, worker hostname resolved via `/catalog/workers`, `status`, `exit_code`, `failure_reason`). The attempts table is what makes E3 legible.
+
+*Done:* the page puts the transcript in the left two thirds and the run metadata in the right third, with the attempts table full width below both. `LOST` and `FAILED` are separate chips and `LOST` gets a dashed border, because they look alike in a list and mean opposite things: one means the machine disappeared and the job will run again, the other means the script ran and did not succeed.
+
+**S1.6 — Serve it.** ✅ Add `dashboard` and `caddy` services to `deploy/compose.local.yml`:
 - `dashboard`: multi-stage Dockerfile (`node:22` build → `nginx:alpine`), `nginx.conf` with SPA fallback and `/api` → `http://api:3000`.
 - `caddy`: binds `:8080`, serves the built dashboard, proxies `/api/*` → `api:3000`, with SSE buffering disabled so the log tail is not delayed.
 
 One origin → no CORS in the demo. `deploy/compose.yml` + `Caddyfile` for the free-tier VM stays deferred (see §6).
+
+*Done.* The dashboard serves the built application on `:8081` with its own `/api` proxy. Caddy binds `:8080`, strips `/api` before forwarding API requests to `api:3000`, and sends dashboard routes to nginx. Both proxies flush log events as they arrive.
+
+*Done, and one consequence:* Caddy now owns host port 8080, which the worker profile's mock API used. The mock API is published on host port **8082** instead. Nothing inside the compose network changed — the worker still reaches it as `mock-api:8080` — so only the host mapping and the three documents that named it changed.
 
 ### Stage 2 — The product survives failure
 
@@ -272,11 +298,10 @@ cd worker && go build ./... && go vet ./... && gofmt -l . && go test ./... && go
 **Manual verification** (run from the repository root, in your own terminal)
 
 ```bash
-# 1. Start the stack
-docker compose -f deploy/compose.local.yml up --build -d
+# 1. Start the stack with the real worker
+docker compose -f deploy/compose.local.yml --profile live up --build -d
 
 # 2. Confirm the worker can authenticate against the real API (this is the G1 check)
-docker compose -f deploy/compose.local.yml --profile live up --build -d
 docker compose -f deploy/compose.local.yml logs -f worker-live
 #    expect: no 401 in the worker log, and a heartbeat row in Postgres
 
@@ -366,15 +391,16 @@ Once the five exit criteria are met, the order by *what unblocks the next real u
 
 | Document | Change |
 |---|---|
-| `docs/LabComputePool_Implementation_Plan.md` §2 | Correct "plain JS or Vue — no build ceremony" → React + Vite, so it agrees with §9.2/§9.6 and with the code that gets written. |
-| `docs/LabComputePool_Implementation_Plan.md` | Note the dashboard's `GET /catalog/images` / `GET /catalog/workers` endpoints. |
-| `docs/LabComputePool_Implementation_Plan.md` §3.6 | ✅ Updated for Stage 0: the Reporter's batch policy (1 s tick, ≤512 lines, ≤60 KB serialised, split rather than dropped) and the Scheduler's `429`/`403` handling; the "running jobs keep going niced" claim corrected — the agent applies no `nice`/`ionice`. |
-| `docs/API_CONTRACT.md` | Add the two catalog endpoints; note the `sh -c` inline-script convention and the 4096-character limit. |
+| `docs/LabComputePool_Implementation_Plan.md` §2 | ✅ Updated for Stage 1: "plain JS or Vue — no build ceremony" → React 19 + Vite 6, so it agrees with §9.2/§9.6 and with the code that was written. |
+| `docs/LabComputePool_Implementation_Plan.md` | ✅ Updated for Stage 1: §3.5 API:CATALOG added, §3.8's dashboard read paths documented, and the module tree and the repo layout now list `catalog/` and the dashboard's real stack. |
+| `docs/LabComputePool_Implementation_Plan.md` §3.7 | ✅ Updated for Stage 0: the Reporter's batch policy (1 s tick, ≤512 lines, ≤60 KB serialised, split rather than dropped) and the Scheduler's `429`/`403` handling; the "running jobs keep going niced" claim corrected — the agent applies no `nice`/`ionice`. |
+| `docs/API_CONTRACT.md` | ✅ Updated for Stage 1: the two catalog endpoints added with their response shapes and filters, the `sh -c` inline-script convention and the 4096-character limit stated, and the job list/detail responses now show `worker_id`. |
 | `docs/API_CONTRACT.md` | ✅ Updated for Stage 0: the claim endpoint no longer treats *every* non-retryable error as fatal (`403` now means "waiting for approval"), the heartbeat endpoint documents that `403` means revoked, and the events endpoint states that the 64 KB limit is measured against the serialised request. |
 | `docs/LabComputePool_NestJS_Backend_Plan.md` | ✅ Updated for Stage 0: the same claim-error rationale, the heartbeat's revoked-only `403`, and the fact that the batch cap is measured against the serialised batch. |
-| `docs/LabComputePool_Worker_Local_Docker_Plan.md` | ✅ Updated for Stage 0: the file tree (new test suites), the events contract, and the Scheduler/Reporter design now match the implementation. |
+| `docs/LabComputePool_Worker_Local_Docker_Plan.md` | ✅ Updated for Stage 0: the file tree (new test suites), the events contract, and the Scheduler/Reporter design now match the implementation. ✅ Updated for Stage 1: the mock API's host port moved to 8082, and the §3.7 cross-reference now matches the renumbered plan. |
 | `docs/LabComputePool_User_Interaction_Plan.md` | ✅ Updated for Stage 0: the worker's listening loop states the real batch limits instead of "~1 s/N KB". |
-| `api/README.md` | ✅ Updated for Stage 0: the pepper must match the seed's (the silent-`401` failure mode), and `WORKER_ID` must be a UUID v4. |
-| `worker/README.md` | Fix the `report.Reporter` API description (`Batch`/`flush`/`HeartbeatLoop` → `Begin`/`Emit`/`Complete`), the `Start` signature, the `Heartbeat` return type, the "no `internal` package imports another" claim (`runner` and `report` both import `internal/api`), and the "running jobs continue niced" claim (no nice/ionice exists). |
-| `worker/IMPLEMENTATION_ORDER.md` | Add a Stage-2 section for the lease-reaper/client-fixes work, and mark the §4 verification checklist as satisfied once a Docker host is available. *(The client-fixes half is done: §4 of that document now records the Stage 0 client fixes; the verification checklist moved to §5 and is still unsatisfied — it needs a Docker host.)* |
+| `api/README.md` | ✅ Updated for Stage 0: the pepper must match the seed's (the silent-`401` failure mode), and `WORKER_ID` must be a UUID v4. ✅ Updated for Stage 1: the catalog endpoints and module added, and the compose section now mentions the dashboard. |
+| `dashboard/README.md` | New. The dashboard's stack, how to run it, the three things worth knowing (the SSE reader, the proxy buffering, the design tokens) and what it deliberately does not do. |
+| `worker/README.md` | Fix the `report.Reporter` API description (`Batch`/`flush`/`HeartbeatLoop` → `Begin`/`Emit`/`Complete`), the `Start` signature, the `Heartbeat` return type, the "no `internal` package imports another" claim (`runner` and `report` both import `internal/api`), and the "running jobs continue niced" claim (no nice/ionice exists). ✅ Updated for Stage 1: the mock API's host port is 8082. |
+| `worker/IMPLEMENTATION_ORDER.md` | Add a Stage-2 section for the lease-reaper/client-fixes work, and mark the §4 verification checklist as satisfied once a Docker host is available. *(The client-fixes half is done: §4 of that document now records the Stage 0 client fixes; the verification checklist moved to §5 and is still unsatisfied — it needs a Docker host.)* ✅ Updated for Stage 1: the mock API's host port. |
 | `LabComputePool_MVP_Slice.md` | This document. It lives in the repository root so it is visible next to `Assignment1_Lab_Compute_Pool.docx` and the `docs/` folder. |

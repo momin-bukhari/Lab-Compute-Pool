@@ -1,0 +1,145 @@
+@import 'tailwindcss';
+
+@import '@fontsource/ibm-plex-sans/400.css';
+@import '@fontsource/ibm-plex-sans/500.css';
+@import '@fontsource/ibm-plex-sans/600.css';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/500.css';
+
+/**
+ * Lab Compute Pool design tokens.
+ *
+ * The reference is a lab bench instrument and a departmental run sheet: a
+ * printed record of an experiment, hairline-ruled, dense, legible under
+ * fluorescent light. Two rules follow from that and are enforced by the token
+ * set rather than by discipline at each call site:
+ *
+ *   1. Colour only ever carries meaning. Every token below is a status, the
+ *      primary action, focus, or a destructive confirmation. There is no
+ *      decorative colour, no gradient and no shadow. Chrome is achromatic.
+ *   2. Hairlines do the separating. Tables, panels and dividers have square
+ *      corners; only inputs, buttons and chips are rounded, and only by 3px.
+ *
+ * The type scale is compressed: 12 / 13 / 14 for tables and forms, 16 / 18 for
+ * section headings, 22 for the page title. Nothing is larger, because a page
+ * title that shouts is a page title that competes with the data.
+ *
+ * The type faces are self-hosted through @fontsource rather than fetched from a
+ * font CDN. The lab machines are frequently on a network with no outbound
+ * access, and a dashboard that renders in a fallback face is not the same
+ * instrument.
+ */
+@theme {
+  /* Surfaces and ink. */
+  --color-canvas: #f4f5f3;
+  --color-panel: #ffffff;
+  --color-ink: #161a18;
+  --color-ink-muted: #5c645f;
+  --color-ink-faint: #8c938e;
+
+  /* Separators. */
+  --color-hairline: #dfe3df;
+  --color-hairline-strong: #c6ccc7;
+
+  /* Primary action, and "running / live". */
+  --color-accent: #1b6b48;
+  --color-accent-tint: #e4f0e9;
+
+  /* Failure family: Failed, Lost, Revoked, Blocked. */
+  --color-failure: #a3322a;
+  --color-failure-tint: #f6e7e5;
+
+  /* Pending family: Pending, fair-share held. */
+  --color-pending: #8a6116;
+  --color-pending-tint: #f5eddd;
+
+  /* Offline. */
+  --color-offline: #8c938e;
+
+  /* Typefaces. Machine-readable values use the mono face throughout. */
+  --font-sans: 'IBM Plex Sans', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', monospace;
+
+  /* Compressed type scale. */
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-lg: 16px;
+  --text-xl: 18px;
+  --text-2xl: 22px;
+
+  /* Inputs, buttons and chips are rounded by 3px. Nothing is rounder. */
+  --radius-chip: 3px;
+}
+
+/**
+ * The base layer.
+ *
+ * Small, explicit rules only. Anything that would be a component's decision
+ * lives with the component.
+ */
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: var(--text-base);
+    line-height: 1.45;
+    /* The chrome is achromatic, so the selection follows suit. */
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /**
+   * Focus is always visible.
+   *
+   * A 2px accent ring at a 2px offset, applied to the focus ring rather than
+   * the outline so it does not shift layout, and applied only for keyboard
+   * focus so a mouse click does not leave a ring behind.
+   */
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  /**
+   * Machine-readable values.
+   *
+   * Applied to the elements that carry ids, digests, hostnames, commands,
+   * timestamps, exit codes and resource numbers. Tabular figures keep columns
+   * aligned when the numbers change, which is what stops a live-updating table
+   * from twitching.
+   */
+  .font-mono,
+  code,
+  kbd,
+  pre,
+  samp {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Tables are ruled, never boxed. */
+  table {
+    border-collapse: collapse;
+  }
+}
+
+@layer components {
+  /**
+   * The console transcript.
+   *
+   * Monospace at 12.5px with a 1.55 line height. The size is not on the type
+   * scale because a transcript is a block of machine output rather than a
+   * label, and 12px is too small to read a whole line of shell at a glance.
+   */
+  .transcript {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.55;
+    font-variant-numeric: tabular-nums;
+  }
+}

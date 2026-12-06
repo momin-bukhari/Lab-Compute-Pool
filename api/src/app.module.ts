@@ -7,18 +7,20 @@ import { AuthModule } from './auth/auth.module';
 import { JobsModule } from './jobs/jobs.module';
 import { WorkersModule } from './workers/workers.module';
 import { AdminModule } from './admin/admin.module';
+import { CatalogModule } from './catalog/catalog.module';
 import { HealthModule } from './health/health.module';
 
 /**
  * Application root.
  *
- * The backend is one NestJS process composed of five bounded contexts, matching the
+ * The backend is one NestJS process composed of six bounded contexts, matching the
  * implementation plan's module map:
  *
  *   auth     - dashboard sessions and roles
  *   jobs     - student submission, listing, logs, cancel
  *   workers  - the worker-facing plane and the transactional queue
  *   admin    - worker approval and the image allow-list
+ *   catalog  - read-only reference data for the student dashboard
  *   health   - container probes
  *
  * Configuration and the Prisma client are global, so feature modules do not list
@@ -50,6 +52,7 @@ import { HealthModule } from './health/health.module';
     JobsModule,
     WorkersModule,
     AdminModule,
+    CatalogModule,
     HealthModule,
   ],
   providers: [

@@ -16,6 +16,21 @@ const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 
 if (testDatabaseUrl) {
   process.env.DATABASE_URL = testDatabaseUrl;
+} else {
+  /**
+   * A placeholder, so the module graph can be imported without a database.
+   *
+   * The application validates its environment when `AppModule` is imported, and
+   * the suites import `AppModule` at the top of the file. Without a
+   * `DATABASE_URL` the validation throws during that import, which kills the
+   * whole Jest project before any suite has a chance to check whether it is
+   * supposed to run.
+   *
+   * The placeholder is never connected to: every suite calls
+   * `hasTestDatabase()` first and skips itself when `TEST_DATABASE_URL` is
+   * absent, and the harness is only created after that check.
+   */
+  process.env.DATABASE_URL ??= 'postgresql://unused:unused@127.0.0.1:5432/unused';
 }
 
 // Deterministic secrets so a token minted by a test helper verifies under the

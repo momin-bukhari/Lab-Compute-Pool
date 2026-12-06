@@ -83,6 +83,7 @@ lab-compute-pool/
 │       ├── jobs/             # submission, validation, job state machine, logs SSE, cancel
 │       ├── workers/          # enroll, heartbeat, claim + admission, events, complete, file relay
 │       ├── admin/            # image allow-list, worker approval, purge
+│       ├── catalog/          # read-only student reference data (images, workers)
 │       ├── db/               # schema, migrations, claim transaction, reaper
 │       └── main.ts
 ├── worker/                   # Go agent — builds to one static binary
@@ -92,7 +93,7 @@ lab-compute-pool/
 │       ├── scheduler/        # poll/backoff timers, lease ownership, command handling
 │       ├── runner/           # docker run wrapper (owns the hardening flags)
 │       └── report/           # log batching, heartbeats, uploads, push metrics
-├── dashboard/                # static SPA (plain JS or Vue — no build ceremony)
+├── dashboard/                # React 19 + Vite 6 SPA — builds to a static dist/ served by Caddy/nginx
 ├── deploy/
 │   ├── compose.yml           # postgres + api + caddy (+ registry, prom stack from M4/M5)
 │   ├── Caddyfile
@@ -186,13 +187,21 @@ One NestJS process hosts the four API contexts; the split is by ownership, not b
 - **Outputs:** allow-list state consumed by API:JOBS validation and worker pre-pull; approval state consumed by claim.
 - **Owns:** `images`, purge job. **Depends on:** DB. **Built in:** M1 (approve) → M4 (images) → M5 (purge).
 
-### 3.5 DB (PostgreSQL)
+### 3.5 API:CATALOG
+
+- **Responsibility:** read-only reference data for the student dashboard: the images a job may be submitted against, and the machines that make up the pool.
+- **Inputs:** `GET /catalog/images`, `GET /catalog/workers`.
+- **Outputs:** `{ items, total }`. Images are `ALLOWLISTED` only; workers are `APPROVED` only.
+- **Why it exists:** `GET /images` and `GET /workers` are ADMIN-only, and a student dashboard needs the same rows to populate an image picker and to name the machine that ran a job. The catalog is a narrow projection of the same tables rather than a weakening of the administrative routes.
+- **Owns:** nothing. **Depends on:** DB. **Built in:** M0 (alongside the dashboard).
+
+### 3.6 DB (PostgreSQL)
 
 - **Responsibility:** single source of truth **and** the queue (DR-1). All multi-row transitions happen here, inside API transactions.
 - **Owns:** schema of arch §2.2 plus `pending_file_requests`. Writer map: JOBS → `jobs` (status), WORKERS → `job_attempts`, `job_leases`, `pending_file_requests`, ADMIN → `images`; worker writes arrive *only* through API:WORKERS.
 - **Built in:** M0 (v1) → M3 (admission columns) → M5 (TTL sweep).
 
-### 3.6 WORKER:AGENT (Go)
+### 3.7 WORKER:AGENT (Go)
 
 - **Responsibility:** be the machine's only participant: decide idleness, pull work, run it isolated, report honestly, survive API outages.
 - **Internal pipeline and dataflow:**
@@ -213,7 +222,7 @@ flowchart LR
 - **Owns:** local scratch (`/var/lib/labpool/outputs/<job-id>/`), its machine token file (root-only).
 - **Built in:** M0 (skeleton) → M2 (hardening, relay, reaper-proofing).
 
-### 3.7 DASHBOARD · GATEWAY · REGISTRY · OBS
+### 3.8 DASHBOARD · GATEWAY · REGISTRY · OBS
 
 | Module | Responsibility | Inputs → Outputs | Milestone |
 |---|---|---|---|
@@ -221,6 +230,22 @@ flowchart LR
 | GATEWAY (Caddy) | TLS, reverse proxy, static hosting | browser ↔ API | M0 |
 | REGISTRY | `registry:2` on the server; allow-listed digests only | worker pulls by digest | M4 |
 | OBS | Pushgateway + Prometheus + Grafana + alerts | worker pushes → panels/alerts | M5 |
+
+**The dashboard's read paths.** The SPA is React 19 on Vite 6, built to a static
+`dist/` that the gateway serves with a single-page fallback. Its data comes from
+three groups of endpoints:
+
+- `GET /catalog/images` and `GET /catalog/workers` — the reference data (§3.5):
+  the image picker and the machine names.
+- `GET /jobs`, `GET /jobs/:id`, `POST /jobs`, `POST /jobs/:id/cancel` — the job
+  itself.
+- `GET /jobs/:id/logs` — the live transcript, over Server-Sent Events.
+
+The log stream sits behind the JWT guard and `EventSource` cannot send an
+`Authorization` header, so the dashboard reads it with `fetch` and a
+`ReadableStream` rather than with `EventSource`. The gateway must not buffer
+that response either, or the transcript arrives in bursts instead of line by
+line.
 
 ---
 

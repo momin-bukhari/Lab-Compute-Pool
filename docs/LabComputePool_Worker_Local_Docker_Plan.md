@@ -1,7 +1,7 @@
 # Go Worker + Local Docker Demo Stack (M0 slice)
 
 ## Goal
-Scaffold the Go worker exactly per `LabComputePool_Implementation_Plan.md` (§2 repo layout, §3.6 WORKER:AGENT) and make it demoable on the PC today: the worker runs **in a Docker container**, polls a **throwaway mock API**, claims a job, runs it hardened via the **host Docker socket** (sibling container), streams logs, and reports completion. NestJS API work remains untouched.
+Scaffold the Go worker exactly per `LabComputePool_Implementation_Plan.md` (§2 repo layout, §3.7 WORKER:AGENT) and make it demoable on the PC today: the worker runs **in a Docker container**, polls a **throwaway mock API**, claims a job, runs it hardened via the **host Docker socket** (sibling container), streams logs, and reports completion. NestJS API work remains untouched.
 
 Scope decisions (confirmed): worker + mock API stub; host socket mount (not DinD).
 
@@ -35,11 +35,11 @@ worker/
     ├── report/reporter.go       # log batching (1 s tick; ≤512 lines and ≤60 KB serialised per request), job heartbeat 5 s, complete
     ├── report/reporter_test.go
     └── idle/idle.go             # M0 stub: reads /proc/loadavg for heartbeat payload; gate OFF via IDLE_GATE (real loginctl logic = DR-7, later)
-deploy/compose.local.yml         # mock-api (:8080) + worker (socket mount, env above), one image, two commands
+deploy/compose.local.yml         # mock-api (:8080 in the compose network, published on host port :8082) + worker (socket mount, env above), one image, two commands
 ```
 
 ## Design
-- **Scheduler** — tick every `POLL_INTERVAL`: `POST claim`. `204` → sleep; network/`429`/`5xx` error → exponential backoff 5→10→20→40→60 s (cap, plan §3.6), reset on success. `403` → the machine is known but not approved yet: the claim is retried every 30 s while the heartbeat keeps proving it is online, because the API lets a pending worker heartbeat. `401` → the token is wrong, so the agent stops. `200` → job mode: start runner + reporter heartbeats, await exit, `POST complete`, resume polling. Heartbeat/claim `commands` are parsed and logged only — none exist before M3, which wires `cancel`. A `409` on the job heartbeat is lease-lost: stop reporting for that attempt (never occurs in M0). A `403` on the *heartbeat* means the machine was revoked and ends the run.
+- **Scheduler** — tick every `POLL_INTERVAL`: `POST claim`. `204` → sleep; network/`429`/`5xx` error → exponential backoff 5→10→20→40→60 s (cap, plan §3.7), reset on success. `403` → the machine is known but not approved yet: the claim is retried every 30 s while the heartbeat keeps proving it is online, because the API lets a pending worker heartbeat. `401` → the token is wrong, so the agent stops. `200` → job mode: start runner + reporter heartbeats, await exit, `POST complete`, resume polling. Heartbeat/claim `commands` are parsed and logged only — none exist before M3, which wires `cancel`. A `409` on the job heartbeat is lease-lost: stop reporting for that attempt (never occurs in M0). A `403` on the *heartbeat* means the machine was revoked and ends the run.
 - **Runner** — pure flag builder (unit-tested), then `os/exec`:
   `docker run --rm --network none --cpus <cpu> --memory <mem>m --pids-limit 128 --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --user 1000 --name labpool-job-<job>-<attempt> <image> <command…>`
   Streams stdout/stderr lines into the reporter. Context timeout → `docker kill`, `timed_out=true` (terminal — I-DR3). `--tmpfs /out` + archive mount `/work` arrive in M2.

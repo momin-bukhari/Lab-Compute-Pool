@@ -1,9 +1,12 @@
 # API Contract
 
-The Job API is a single NestJS application. It exposes three groups of endpoints:
+The Job API is a single NestJS application. It exposes four groups of endpoints:
 
 - **Dashboard** (`/auth`, `/jobs`): used by the student and administrator web
   interface. Authenticated with a JWT bearer token.
+- **Catalog** (`/catalog`): read-only reference data for the dashboard. The
+  allow-listed images and the machines in the pool. Authenticated with a JWT
+  bearer token.
 - **Worker** (`/workers/:id/...`): used by the Go worker agent. Authenticated with
   a worker bearer token plus the worker id in the path. These five routes are
   fixed by `worker/internal/api/client.go` and must not change.
@@ -12,6 +15,10 @@ The Job API is a single NestJS application. It exposes three groups of endpoints
 
 Base URL in local development: `http://localhost:3000`. There is no version
 prefix, because adding one would break the existing Go client.
+
+In the compose stack the dashboard is served from `http://localhost:8080` and
+proxies `/api/*` to the API, so a browser sees one origin and needs no CORS
+configuration. The API paths are the ones below, without the `/api` prefix.
 
 ## Conventions
 
@@ -144,6 +151,14 @@ Request:
 | `memory_mb` | Integer, 1 to 8192. |
 | `timeout_s` | Integer, 60 to 86400. |
 
+**The inline-script convention.** There is no archive upload, so a submission
+carries its source in the `command` array. The dashboard therefore sends
+`["sh", "-c", "<script>"]`: the script is the third element and the container
+runs it with the shell. This is the honest shape of the current contract, and
+it is what bounds the script at **4096 characters** — the API's per-argument
+limit (`MAX_COMMAND_ARG_LENGTH`), not a dashboard choice. A submission whose
+script is longer is rejected with `400 VALIDATION_ERROR`.
+
 Response `202`:
 
 ```json
@@ -189,7 +204,8 @@ Response `200`:
       "max_attempts": 3,
       "submitted_at": "2026-12-02T10:00:00.000Z",
       "started_at": null,
-      "finished_at": null
+      "finished_at": null,
+      "worker_id": null
     }
   ],
   "total": 1,
@@ -197,6 +213,12 @@ Response `200`:
   "offset": 0
 }
 ```
+
+`worker_id` is the machine holding the job's most recent attempt, or `null`
+while the job has never been dispatched. It is an id rather than a hostname
+because a hostname is a property of the pool's membership: a client resolves it
+against `GET /catalog/workers`, which is the same source of truth the attempts
+table uses.
 
 ### `GET /jobs/:id`
 
@@ -218,6 +240,7 @@ Response `200`:
   "submitted_at": "2026-12-02T10:00:00.000Z",
   "started_at": "2026-12-02T10:00:02.000Z",
   "finished_at": "2026-12-02T10:00:04.000Z",
+  "worker_id": "uuid",
   "owner": { "id": "uuid", "email": "student@labpool.local", "display_name": "Development Student" },
   "failure_reason": null,
   "cancelled_at": null,
@@ -310,6 +333,70 @@ Cancels a **queued** job. Response `204`.
 
 ```bash
 curl -s -X POST http://localhost:3000/jobs/$JOB_ID/cancel -H "Authorization: Bearer $TOKEN"
+```
+
+---
+
+## Catalog (student)
+
+Read-only reference data for the dashboard. Both routes require a valid session
+but no particular role.
+
+They exist because the administrative list endpoints are role-gated: `GET /images`
+and `GET /workers` sit behind an ADMIN-only controller, and a student dashboard
+needs the same information to populate an image picker and to name the machine
+that ran a job. Rather than weakening the administrative routes, the catalog
+exposes a narrow projection of the same rows.
+
+Query parameters (both routes): `limit` (1 to 100, default 20), `offset` (default 0).
+
+### `GET /catalog/images`
+
+The images a student may submit against. Only `ALLOWLISTED` rows are returned;
+a blocked image is absent rather than present and disabled.
+
+Response `200`:
+
+```json
+{
+  "items": [
+    { "id": "uuid", "name": "alpine:3", "digest": "sha256:2c9e1b..." }
+  ],
+  "total": 1
+}
+```
+
+`digest` is `null` for an allow-list entry that has not been pinned to a content
+digest yet.
+
+### `GET /catalog/workers`
+
+The machines in the pool. Only `APPROVED` workers are returned: a pending
+machine has never run a job and a revoked one has been removed from the pool.
+
+Response `200`:
+
+```json
+{
+  "items": [
+    {
+      "id": "uuid",
+      "hostname": "lab-pc-07",
+      "runtime_status": "IDLE",
+      "is_idle": true,
+      "cpu_total": 4,
+      "mem_total": 16384
+    }
+  ],
+  "total": 1
+}
+```
+
+`runtime_status` is one of `OFFLINE`, `IDLE`, `RUNNING` or `BUSY`.
+
+```bash
+curl -s http://localhost:3000/catalog/images -H "Authorization: Bearer $TOKEN"
+curl -s http://localhost:3000/catalog/workers -H "Authorization: Bearer $TOKEN"
 ```
 
 ---

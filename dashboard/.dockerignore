@@ -1,0 +1,9 @@
+# Keep the build context small and the image reproducible.
+node_modules
+dist
+coverage
+.vscode
+*.log
+.DS_Store
+Dockerfile
+.dockerignore

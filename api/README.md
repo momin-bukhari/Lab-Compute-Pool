@@ -73,6 +73,7 @@ flowchart TB
         subgraph http["HTTP layer"]
             C_AUTH["AuthController"]
             C_JOBS["JobsController"]
+            C_CAT["CatalogController"]
             C_WORK["WorkersController"]
             C_ADMIN["AdminController"]
             C_HEALTH["HealthController"]
@@ -81,11 +82,13 @@ flowchart TB
             S_AUTH["AuthService"]
             S_JOBS["JobsService"]
             S_STREAM["JobLogStreamService"]
+            S_CAT["CatalogService"]
             S_WORK["WorkersService"]
             S_ADMIN["AdminService"]
         end
         subgraph persist["Persistence layer"]
             R_JOBS["JobsRepository"]
+            R_CAT["CatalogRepository"]
             R_WORK["WorkersRepository"]
             R_ADMIN["AdminRepository"]
             PRISMA["PrismaService"]
@@ -96,12 +99,14 @@ flowchart TB
 
     DASH -->|"JSON and SSE"| C_AUTH
     DASH --> C_JOBS
+    DASH --> C_CAT
     DASH --> C_ADMIN
     AGENT -->|"bearer token"| C_WORK
 
     C_AUTH --> S_AUTH
     C_JOBS --> S_JOBS
     C_JOBS --> S_STREAM
+    C_CAT --> S_CAT
     C_WORK --> S_WORK
     C_ADMIN --> S_ADMIN
     C_HEALTH --> PRISMA
@@ -109,10 +114,12 @@ flowchart TB
     S_AUTH --> PRISMA
     S_JOBS --> R_JOBS
     S_STREAM --> R_JOBS
+    S_CAT --> R_CAT
     S_WORK --> R_WORK
     S_ADMIN --> R_ADMIN
 
     R_JOBS --> PRISMA
+    R_CAT --> PRISMA
     R_WORK --> PRISMA
     R_ADMIN --> PRISMA
     PRISMA --> DB
@@ -811,9 +818,16 @@ response bodies.
 | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Auth    | `POST /auth/login`, `GET /auth/me`, `POST /auth/logout`                                                                                                                               |
 | Jobs    | `POST /jobs`, `GET /jobs`, `GET /jobs/:id`, `GET /jobs/:id/logs` (SSE), `GET /jobs/:id/logs/history`, `POST /jobs/:id/cancel`                                                         |
+| Catalog | `GET /catalog/images`, `GET /catalog/workers`                                                                                                                                         |
 | Workers | `POST /workers/:id/claim`, `POST /workers/:id/heartbeat`, `POST /workers/:id/jobs/:jobId/heartbeat`, `POST /workers/:id/jobs/:jobId/events`, `POST /workers/:id/jobs/:jobId/complete` |
 | Admin   | `GET /workers`, `POST /workers/:id/approve`, `POST /workers/:id/revoke`, `GET /images`, `POST /images`, `PATCH /images/:id`                                                           |
 | Health  | `GET /health`, `GET /health/ready`                                                                                                                                                    |
+
+The catalog routes are read-only reference data for the student dashboard: the
+allow-listed images a job may be submitted against, and the machines that make
+up the pool. They exist because `GET /images` and `GET /workers` are ADMIN-only
+and a student dashboard needs the same rows to populate an image picker and to
+name the machine that ran a job.
 
 ## Connecting the existing Go worker
 
@@ -837,14 +851,16 @@ database it will claim any queued job you submit.
 
 ## Docker Compose
 
-The repository's `deploy/compose.local.yml` runs PostgreSQL 16 and this API:
+The repository's `deploy/compose.local.yml` runs PostgreSQL 16, this API and the
+student dashboard:
 
 ```bash
 docker compose -f deploy/compose.local.yml up --build
 ```
 
 It applies migrations and seeds through a one-off `migrate` service, then starts
-the API once the database is healthy. The worker team's mock-API demonstration is
+the API once the database is healthy, and serves the dashboard on
+`http://localhost:8080` behind Caddy. The worker team's mock-API demonstration is
 available behind a profile:
 
 ```bash
@@ -871,11 +887,13 @@ api/
     jobs/                  # submission, listing, logs, SSE, cancellation
     workers/               # claim, heartbeat, lease, events, completion
     admin/                 # worker approval/revocation, images
+    catalog/               # read-only student reference data (images, workers)
     health/                # probes
   test/
     setup/                 # per-project Jest environment
     integration/           # harness, fixtures, concurrency and smoke suites
     auth/ jobs/ workers/   # integration and unit suites
+    catalog/               # catalog integration suite
 ```
 
 ## Notes and limitations

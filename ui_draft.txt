@@ -1,0 +1,365 @@
+LAB COMPUTE POOL — UI PROTOTYPE SPECIFICATION
+Paste everything below this line into Figma AI.
+===============================================================================
+
+
+0. WHAT THIS PRODUCT IS
+-------------------------------------------------------------------------------
+
+Name: Lab Compute Pool. Use this exact name. Do not invent a brand, tagline, or
+logo wordmark beyond the plain text product name.
+
+Category: An internal web application — the shared batch-compute console for a
+university department. It is not a marketing site, not a startup landing page,
+and not a consumer app. There is no marketing surface in this project at all.
+
+Two users:
+- Students submit a script with a CPU and memory request, then watch it
+    queue, run on a lab machine, stream output live, and finish with an exit
+    code.
+- The lab administrator enrolls lab machines, approves or revokes them,
+    maintains the allow-list of container images, and monitors pool health.
+
+The core artifact is the job run record: a submitted script, the attempt it made
+on one specific lab machine, its live console transcript, and its exit code.
+Every screen must be composed around that record. A screen that cannot be traced
+back to a run record is wrong.
+
+The proof the product works: a student can see which machine ran their job, the
+live output, and the exit code; and if that machine died mid-run, they can see
+that the job was requeued and retried on a different machine.
+
+
+1. VISUAL DIRECTION — FOLLOW EXACTLY
+-------------------------------------------------------------------------------
+
+Do not build a dark neon terminal. Do not build a generic blue SaaS dashboard.
+The reference is a lab bench instrument and a departmental run sheet: a printed
+record of an experiment, hairline-ruled, dense, and legible under fluorescent
+light.
+
+Palette — roles, not decoration:
+  Canvas              #F4F5F3
+  Panel               #FFFFFF
+  Ink                 #161A18
+  Muted ink           #5C645F
+  Faint ink           #8C938E
+  Hairline            #DFE3DF
+  Hairline strong     #C6CCC7
+  Accent              #1B6B48   (primary action, and "running / live")
+  Accent tint         #E4F0E9
+  Failure family      #A3322A   (Failed, Lost, Revoked, Blocked)
+  Failure tint        #F6E7E5
+  Pending family      #8A6116   (Pending, fair-share held)
+  Pending tint        #F5EDDD
+  Offline             #8C938E
+
+Color appears ONLY where it carries meaning: status, the primary action, focus,
+or a destructive confirmation. Chrome is achromatic. If you are about to color
+something decorative, delete the color instead.
+
+Typography:
+- UI labels, prose, table headers: IBM Plex Sans
+- Machine-readable values — job ids, digests, hostnames, commands, timestamps,
+    exit codes, CPU and memory numbers, and the entire console transcript:
+    IBM Plex Mono, tabular figures
+- Compressed scale: 12 / 13 / 14 for tables and forms, 16 / 18 for section
+    headings, 22 for the page title. No display sizes. Nothing under 12px.
+- Hierarchy comes from weight and ink colour, not size alone.
+
+Geometry and density:
+- 4px base grid. Spacing steps of 4 / 8 / 12 / 16 / 24 / 32.
+- Border radius 3px on inputs, buttons and chips. 0 on tables, panels and
+    dividers. Nothing rounder than 4px anywhere.
+- Hairlines do the separating. No card shadows. One soft shadow only, on true
+    overlays (dialog, dropdown).
+- Table row height 36–40px. This is a data tool.
+- No gradients. No glassmorphism. No blurred panels. No illustrations. No
+    emoji. No avatar circles.
+
+Navigation: fixed left rail 216px with text labels; monochrome 16px line icons
+only where the label alone is ambiguous. Top bar 52px carries pool status inline
+(queue depth, active machines, signed-in account). Content runs full-width,
+tables edge to edge with 24px gutters.
+
+Copy: every string is operational. Sentence case. No exclamation marks. No em
+dashes. No marketing voice anywhere, including empty states. Buttons are verbs:
+"Submit job", "Cancel job", "Approve machine", "Block image", "Copy token".
+
+Do NOT produce any of these — they are the tell that this was generated rather
+than designed:
+  purple/indigo/cyan gradients; frosted glass panels; a centered hero; a
+  uniform grid of equal feature cards; 16px-radius cards floating on a soft
+  background; oversized number monuments; a colored accent stripe down the side
+  of every card; a rounded-square icon above every heading; a "Welcome back,
+  {name}" banner; onboarding carousels; confetti or celebratory toasts; stock
+  photography; mascot or 3D illustration; lorem ipsum; charts with meaningless
+  random squiggles; emoji used as icons; loading states that are nothing but
+  three bouncing dots.
+
+
+2. CANONICAL DATASET — REUSE THESE EXACT VALUES ON EVERY SCREEN
+-------------------------------------------------------------------------------
+
+The same job id, hostname, digest and timestamp must appear identically on
+every frame that shows them. Do not invent a second version of any of these. A
+job's id, status, machine and timings must be internally consistent across the
+list, the detail page, and the admin views.
+
+Pool: 30 lab machines, each 4 vCPU / 16 GB. Pool CPU total 120 vCPU.
+
+Accounts
+  student@labpool.local     Development Student          STUDENT
+  admin@labpool.local       Development Administrator    ADMIN
+
+Machines (hostnames follow lab-pc-NN)
+  lab-pc-07   Approved / Idle     agent v0.4.1   last seen 6s ago      4 vCPU / 16384 MB   idle
+  lab-pc-11   Approved / Running  agent v0.4.1   last seen 3s ago      4 vCPU / 16384 MB   1 active job
+  lab-pc-14   Approved / Offline  agent v0.4.0   last seen 6m 12s ago  4 vCPU / 16384 MB
+  lab-pc-19   Approved / Busy     agent v0.4.1   last seen 2s ago      4 vCPU / 16384 MB   occupied by a student
+  lab-pc-22   Pending  / Offline  agent v0.4.1   last seen 4m 03s ago  enrolled 12m ago, awaiting approval
+  lab-pc-03   Revoked  / Offline  revoked 2d ago
+
+Images
+  alpine:3            sha256:2c9e1b…   Allowlisted
+  ubuntu:24.04        sha256:91f0a4…   Allowlisted
+  python:3.12-slim    sha256:7d3b52…   Allowlisted
+  debian:12           sha256:44be08…   Blocked — withdrawn 3d ago by admin@labpool.local
+
+Jobs
+  9f2c41a8   Succeeded  alpine:3            1 vCPU / 512 MB    attempt 1 of 3   42s elapsed
+  3b8d07cc   Running    alpine:3            0.5 vCPU / 256 MB  attempt 1 of 3   running on lab-pc-11
+  c40a91fe   Queued     ubuntu:24.04        2 vCPU / 2048 MB   attempt 0 of 3
+  d71b33c5   Queued, but attempt\_count > 0, so show the chip as RETRYING
+             alpine:3                       1 vCPU / 512 MB    attempt 2 of 3
+  5e60b8d4   Failed     alpine:3            1 vCPU / 256 MB    exit code 1       failure\_reason exit\_nonzero
+  a82f5c19   Cancelled  python:3.12-slim    1 vCPU / 512 MB    cancelled by owner
+
+Transcript for job 3b8d07cc — use exactly, in this order:
+
+    10:02:14.118  STATE   Job accepted and queued
+    10:02:16.402  STDOUT  hello from the lab pool
+    10:02:16.403  STDOUT  Linux lab-pc-11 6.8.0-45-generic x86\_64 GNU/Linux
+    10:02:16.404  STDOUT  uid=1000 gid=1000
+    10:02:16.405  STDOUT  4
+    10:02:17.220  STDERR  wget: https://example.com: DNS resolution failed
+    10:02:17.221  STDOUT  no network — expected
+    10:02:19.640  STDOUT  step 1
+    10:02:21.645  STDOUT  step 2
+
+For job d71b33c5 the transcript must include this system line:
+    Attempt 1 lost: worker lease expired; requeued for attempt 2
+
+Command (shown as an argv row in monospace, never as prose):
+    sh -c "for i in $(seq 1 5); do echo \\"step $i\\"; sleep 2; done"
+
+
+3. SCREENS TO BUILD
+-------------------------------------------------------------------------------
+
+STUDENT
+
+S1 — Sign in (/login)
+  Left-aligned narrow column, max 380px, on canvas. Wordmark "Lab Compute Pool",
+  with a small line beneath: "SE-315 · shared batch compute for teaching labs".
+  Email and password fields with visible labels above them — a placeholder is
+  never the label. Primary button "Sign in". Secondary text link "Sign in with
+  department SSO". Small print at the bottom: "Accounts are issued by the
+  department. Lab machines are not individually accessible."
+
+  Show four states: default; error reading exactly "Incorrect email or
+  password." (it must not reveal which field was wrong); rate-limited reading
+  "Too many attempts. Try again in 47s."; and loading, where the button reads
+  "Signing in…" and the layout does not shift.
+
+S2 — Submit a job (/jobs/new)
+  Single left-aligned column, max 760px. Sections separated by hairlines and
+  small uppercase labels: IMAGE / SOURCE / COMMAND / RESOURCES. No cards.
+
+- IMAGE — a select listing the three Allowlisted images with their short
+    digest beside each name. Under it one quiet note: "Jobs run with no network
+    access. Every dependency must already be inside the image." Blocked images
+    are absent from this list, because that is the whole point of the
+    allow-list.
+- SOURCE — a segmented control "No source files / Upload archive". In the
+    upload state, a dashed drop zone labelled "tar or zip, up to 200 MB", and
+    after upload a file row: train.csv · 18.4 MB · sha256 4f1c…
+- COMMAND — a monospace textarea, 8 rows, prefilled with the working starter
+    script: echo "hello from the lab pool"; uname -a; id -u; nproc
+    Beneath it three one-click starter snippets as plain text links, not pills:
+    "hello from the pool", "step counter (shows live tail)", "prove no network".
+    A live counter right-aligned: "214 / 4096".
+- RESOURCES — three fields in a row: CPU (vCPU, 0.5–4, step 0.5, default 1);
+    Memory (MB, 1–8192, default 512, hint "≤ 8192, half of a 16 GB machine");
+    Timeout (seconds, 60–86400, default 300).
+- A quiet inline note under Resources, not a warning banner: "You can run 2
+    jobs at a time. While another student is waiting, your share is capped at
+    25% of pool CPU (30 of 120 vCPU)."
+- Primary button "Submit job".
+- Error state: field-level messages matching the API exactly — "memory\_mb
+    must not exceed 8192" under Memory, "cpu must be a multiple of 0.5" under
+    CPU — plus a form-level error "This image is not on the allow-list."
+
+S3 — My jobs (/jobs)
+  Dense table. Columns: STATUS | JOB | IMAGE | CPU | MEM | SUBMITTED | ELAPSED |
+  ATTEMPTS | MACHINE. Job id in monospace truncated to 8 characters. Status as a
+  small 3px-radius chip that always carries a text label, never color alone:
+  Queued, Retrying, Running, Succeeded, Failed, Cancelled, and a Held variant
+  for fair-share. Machine shows a monospace hostname or "—". Elapsed in tabular
+  figures ("1m 42s").
+
+  Above the table: a status filter as a segmented control (All / Queued /
+  Running / Finished / Failed), a search field that matches on job id, and a
+  "Submit job" primary button. Below: "1–20 of 47" with pagination.
+
+  Seed the table with the six jobs above plus 8–10 more rows of realistic mixed
+  states, so it reads as a real working table rather than a demo.
+
+  Empty state as a second frame: "No jobs yet." + "Submit a job to start using
+  idle lab machines." + the primary button.
+
+S4 — Job detail (/jobs/:id) — the most important screen; give it the most frames.
+  Two columns: the console transcript on the left two-thirds, run metadata on
+  the right third, split by a single hairline. No cards, no shadows.
+
+- Header, full width above both columns: job id in monospace, image, status
+    chip, "Attempt 1 of 3", elapsed "1m 42s"; on the right the actions "Cancel
+    job" and "Download output". On a running job, Cancel is disabled with the
+    reason stated inline beside it — "Running jobs cannot be cancelled in this
+    version." — not in a toast.
+- Console transcript panel: monospace 12.5px, line height 1.55, timestamp
+    gutter in faint ink, STDOUT in normal ink, STDERR in a distinctly darker ink
+    with a 2px left gutter marker (never red body text), STATE lines rendered as
+    full-width hairline-separated system rows in muted ink. Panel header shows a
+    6px dot plus the word "live" in the accent green. Bottom-right of the panel:
+    a "Pause" text button that appears when the user has scrolled up.
+- Run metadata panel (right), label/value rows separated by hairlines, labels
+    faint ink, values ink: Status · Image · Image digest (monospace, truncated)
+    · Command (monospace, wrapping, full argv) · CPU · Memory · Timeout ·
+    Submitted · Started · Finished · Owner (admin view only) · Failure reason
+    (monospace: exit\_nonzero, lease\_expired, attempts\_exhausted, timed\_out,
+    cancelled).
+- Attempts table, full width below: ATTEMPT | MACHINE | STATUS | STARTED |
+    FINISHED | EXIT CODE | FAILURE REASON. For d71b33c5 it reads: attempt 1 /
+    lab-pc-07 / LOST / 10:01:58 / 10:02:13 / — / lease\_expired; attempt 2 /
+    lab-pc-11 / RUNNING / 10:02:31 / — / — / —. "Lost" and "Failed" are distinct
+    labels with distinct chips — Lost gets a dashed chip border — so they can
+    never be confused.
+- Output files, full width below the attempts: NAME | SIZE | SHA256 | ACTION,
+    with the row results.csv · 2.1 MB · sha256 91ac…. Include both relay
+    states: "Waiting for lab-pc-11 to respond…" and the error "The machine
+    holding this output is offline. (503)".
+
+S5 — Job not found (small frame): "Job not found." + "It may belong to another
+  student, or it was deleted 30 days ago." + "Back to my jobs".
+
+ADMINISTRATOR — a separate nav group, visible only with the ADMIN role
+
+S6 — Pool overview (/admin)
+  A monitoring surface, not a card grid.
+- Top: five readouts separated by vertical hairlines, no boxes — Queue depth
+    (7) · Active jobs (11) · Idle machines (19) · Median queue wait (42s) · p95
+    claim latency (118 ms). Numbers at 28px in tabular figures, label above in
+    faint 12px. No coloured backgrounds, no icons above them.
+- Middle: a monochrome line chart, "Queue wait over the last 24 hours", one
+    emphasized series, hairline grid, axis labels in 11px monospace. Below it a
+    compact "Jobs by status" horizontal bar list with counts.
+- Bottom: the worker health table from S7, showing all 30 machines.
+- A narrow right-hand note column carrying one operational fact: "Fair-share
+    holds: 2 jobs waiting on the 25% CPU cap."
+
+S7 — Machines (/admin/machines)
+  Table: HOSTNAME | APPROVAL | RUNTIME | AGENT | LAST SEEN | CPU | MEM | IDLE |
+  JOBS | ACTIONS.
+  Approval chips: Pending / Approved / Revoked. Runtime chips: Offline / Idle /
+  Running / Busy. A machine shows both (Approved + Offline) and the two must stay
+  visually distinct.
+  "Last seen" is relative and freshness-coded: "6s ago" normal, "6m 12s ago" in
+  the pending amber, "—" for never, with the absolute timestamp as a secondary
+  line.
+  Row actions: Approve on PENDING, Revoke on APPROVED. Revoke opens a confirm
+  dialog: "Revoke lab-pc-07? Jobs currently running on it will fail and be
+  retried elsewhere."
+  Top-right button "Add a machine". Its dialog contains a short numbered list —
+  verify Docker, install the worker, enroll with a one-time token, administrator
+  approves — and a one-time token shown once: labp\_9f2c41a8…, with a copy
+  button and the note "Shown once. Expires in 15 minutes." Below it, a copyable
+  install command in monospace on a tinted panel:
+
+    curl -fsSL https://labpool.example.edu/install-worker.sh | sudo bash -s -- --api https://labpool.example.edu --token labp\_9f2c41a8…
+
+S8 — Image allow-list (/admin/images)
+  Table: IMAGE | DIGEST | STATUS | ADDED BY | ADDED AT | ACTIONS. Digest in
+  monospace, truncated, with a copy button. Status chips Allowlisted / Blocked.
+  Add-image form: name + digest, digest optional, hint "Pin by digest to
+  prevent a moved tag." Blocking carries a confirm — "Block ubuntu:24.04?
+  Queued jobs using it will be skipped." — and the standing note "Blocking
+  withdraws an image without deleting the history of jobs that used it."
+
+S9 — All jobs (/admin/jobs)
+  The S3 table plus an OWNER column, plus filters for owner and status. Include
+  at least one job owned by another student so the admin difference is visible.
+
+S10 — Accounts (/admin/accounts)
+  Table: EMAIL | NAME | ROLE | DEPARTMENT | JOBS | LAST LOGIN | ACTIONS. The two
+  canonical accounts plus several more. Role chips Student / Administrator. A
+  disable/enable action on student accounts.
+
+
+4. BEHAVIOUR AND STATES TO SPECIFY
+-------------------------------------------------------------------------------
+
+- The job list polls every 3 seconds while any job is Queued or Running; show
+    "updated 2s ago", not a spinner.
+- The console transcript is a live Server-Sent Events stream. New lines append
+    at the bottom. Auto-scroll only when the user is already at the bottom;
+    scrolling up reveals "Pause".
+- Keyboard: every control is reachable and focus-visible with a 2px accent ring
+    at 2px offset. Nothing is focusable without a visible ring. Dialogs trap
+    focus and return it to the trigger on close.
+- Every table defines empty, loading, and error states. Error copy states what
+    happened and what to do next, and never blames the user:
+      "The pool did not respond. Retry in 4s."
+      "This job belongs to another student."
+      "Too many requests. Retry in 12s."
+      "Running jobs cannot be cancelled in this version."
+
+
+5. PROTOTYPE LINKING
+-------------------------------------------------------------------------------
+
+Link the frames so the prototype is navigable: Sign in → My jobs → Job detail →
+Submit job. The left rail links to My jobs, Submit job, and (for ADMIN only)
+Pool overview, Machines, Image allow-list, All jobs, Accounts. Job detail links
+to its own back link and to Submit job.
+
+
+6. DELIVERABLES
+-------------------------------------------------------------------------------
+
+Desktop frames at 1440×900:
+1.  Sign in — default
+2.  Sign in — error and rate-limited
+3.  Submit a job — default
+4.  Submit a job — validation errors
+5.  Submit a job — archive uploaded
+6.  My jobs — populated
+7.  My jobs — empty
+8.  Job detail — running (3b8d07cc)
+9.  Job detail — succeeded (9f2c41a8)
+10. Job detail — retrying after a lost attempt (d71b33c5), attempt 1 Lost
+       and attempt 2 Running
+11. Job detail — failed (5e60b8d4), exit code 1, failure\_reason
+       exit\_nonzero
+12. Job not found
+13. Pool overview
+14. Machines — list
+15. Machines — Add a machine dialog
+16. Image allow-list
+17. All jobs
+18. Accounts
+
+Plus one mobile frame at 390×844 for Submit a job only, where the layout
+restructures rather than merely shrinking.
+
+Do not build screens beyond this list.

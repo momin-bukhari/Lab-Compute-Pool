@@ -263,6 +263,9 @@ export class JobsService {
       submitted_at: job.submittedAt.toISOString(),
       started_at: job.startedAt ? job.startedAt.toISOString() : null,
       finished_at: job.finishedAt ? job.finishedAt.toISOString() : null,
+      // The include loads the newest attempt only, so this is the machine the
+      // job is on right now, or null while it is still waiting to be claimed.
+      worker_id: job.attempts[0]?.workerId ?? null,
     };
   }
 }

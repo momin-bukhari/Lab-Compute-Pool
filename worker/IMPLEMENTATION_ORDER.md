@@ -126,7 +126,7 @@ All four clean before any packaging — `runner` flag builder and `scheduler` ba
 
 ### Step 10 — Packaging ✅ completed
 
-`Dockerfile` (multi-stage: `golang:1.25-alpine` builds both binaries → `alpine:3` + `docker-cli`) and `deploy/compose.local.yml` (mock-api on `:8080` + worker with `/var/run/docker.sock` mounted; job containers appear as host siblings). One image, two commands.
+`Dockerfile` (multi-stage: `golang:1.25-alpine` builds both binaries → `alpine:3` + `docker-cli`) and `deploy/compose.local.yml` (mock-api on `:8080` inside the compose network, published on host port `8082`; worker with `/var/run/docker.sock` mounted; job containers appear as host siblings). One image, two commands.
 
 **Why last:** packaging freezes interfaces that only exist once steps 1–8 compile.
 
