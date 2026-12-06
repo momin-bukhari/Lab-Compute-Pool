@@ -1,7 +1,7 @@
 # Worker Module — Implementation Order
 
 **Scope:** M0 walking skeleton of the Go worker agent (`worker/`), per `docs/LabComputePool_Worker_Local_Docker_Plan.md` and implementation plan §3.6 (WORKER:AGENT).
-**Status:** Build sequence — the order in which the module's packages are implemented, tested, and verified. Progress: steps 1–10 ✅ completed (`config`, `api`, `cmd/mockapi`, `idle`, `runner`, `report`, `scheduler`, `cmd/worker`, unit gate, packaging). The M0 sequence is complete; §4 holds the verification checklist that still needs a host with Docker.
+**Status:** Build sequence — the order in which the module's packages are implemented, tested, and verified. Progress: steps 1–10 ✅ completed (`config`, `api`, `cmd/mockapi`, `idle`, `runner`, `report`, `scheduler`, `cmd/worker`, unit gate, packaging). The M0 sequence is complete; §5 holds the verification checklist that still needs a host with Docker. §4 records the later Stage 0 work that unbreaks the loop against the real Job API.
 **Companions:** `README.md` says what each file is and how the parts connect; this document says in what order to build them and why. The contract each package implements is specified in `docs/LabComputePool_Worker_Local_Docker_Plan.md`.
 
 ---
@@ -90,6 +90,8 @@ then `os/exec` of `DOCKER_BIN`, line-wise streaming of stdout/stderr, timeout en
 
 Buffer log lines; flush on the earlier of a 1-second timer or 64 KB; truncate lines > 8 KB. Job lease heartbeat every 5 s while running (409 → stop reporting for the attempt, DR-9). Final `complete` with `attempt_no`, `exit_code`, `timed_out`.
 
+*Revised in §4.2 and §4.4: the batch is now sized by the serialised request rather than by the text, and the truncation cuts on a rune boundary.*
+
 **Why sixth:** depends only on the api client; consumes lines from the runner and is consumed by the scheduler.
 
 **Done:** `New(client) *Reporter` plus the per-attempt lifecycle `Begin(jobID, attemptNo)` → `Emit(line)` → `Complete(exitCode, timedOut) error`. `Begin` resets the buffer and spawns two goroutines (1 s flush ticker + 64 KB wake channel; 5 s lease-heartbeat ticker) stopped by a `Complete`-closed channel and joined via `WaitGroup`. `Emit` matches the runner's `func(api.LogLine)` callback, truncates at 8 KB, appends under the mutex, and pokes the flush loop at the size cap; it drops lines when idle or lease-lost. `flush` swaps the buffer out under the lock and POSTs outside it (Emit never waits on the network), discarding the batch on lease-lost (DR-9) or logging+dropping on delivery failure — the heartbeat is the liveness signal. The heartbeat loop on 409 marks `lost`, discards the buffer, and ends reporting; `Complete` then returns `ErrLeaseLost` and posts nothing, otherwise posts `Result{attempt_no, exit_code, timed_out}` after the final flush. Verified with a temporary `httptest`-based suite under `go test -race` (batch ordering, 64 KB cap flush, 8 KB truncation, 409 → no events/complete afterwards) — removed after passing, since the plan's required suites are `runner` and `scheduler` (step 9). `go build ./...`, `go vet ./...`, `gofmt -l .`, `go test ./...` clean.
@@ -97,6 +99,8 @@ Buffer log lines; flush on the earlier of a 1-second timer or 64 KB; truncate li
 ### Step 7 — `internal/scheduler` + `scheduler_test.go` ✅ completed
 
 The orchestrator: poll every `POLL_INTERVAL` gated on `IsIdle()`; `204` → sleep; network/5xx → exponential backoff 5 → 10 → 20 → 40 → 60 s cap, reset on success; `200` → job mode (start runner, drain lines into reporter, renew lease, await exit, post complete, resume polling). Parse and log heartbeat/claim `commands` (only `cancel` exists, wired in M3).
+
+*Revised in §4.3: `429` is retryable, and a `403` on `claim` waits for approval instead of ending the run.*
 
 **Why seventh:** the last internal package — it wires nothing by importing; it receives client, runner, reporter, and idle watcher through constructor injection from `main`. `scheduler_test.go` covers backoff growth/reset and the claim/job-mode state transitions against a mocked API and runner.
 
@@ -128,7 +132,37 @@ All four clean before any packaging — `runner` flag builder and `scheduler` ba
 
 **Done:** `worker/Dockerfile` has three stages. `build` (`golang:1.25-alpine`, matching the `go 1.25` directive in go.mod) compiles `cmd/worker` and `cmd/mockapi` with `CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w"`, producing statically linked, stripped binaries that need no libc beyond musl. `standalone` (`FROM scratch`) copies the worker binary out for the lab machines that do not run the agent in a container — `docker build --platform linux/amd64 --target standalone --output type=local,dest=dist worker/` yields a dependency-free `dist/worker`. `runtime` (`alpine:3 AS runtime`) is the last stage and therefore the default target: it installs the Docker CLI (`docker-cli`, which lives in Alpine's `community` repository and pulls `ca-certificates` for HTTPS to the Job API) and copies both binaries to `/usr/local/bin/{worker,mockapi}`, the paths the `command` field of `deploy/compose.local.yml` selects. The container runs as root because the agent reaches the host daemon through the root-owned `/var/run/docker.sock`; the socket already implies host-level control, so this grants nothing extra — a deployment that wants an unprivileged agent adds the host's docker group with `group_add`. `worker/.dockerignore` trims the build context (VCS metadata, `*.md`, editor/OS noise, local `worker`/`mockapi` build artefacts, credential files) while keeping every file the Dockerfile copies. `deploy/compose.local.yml` was already complete and was not modified. **Verified without a Docker daemon on this machine:** the build stage's exact command was reproduced locally (`go1.25.4`) and the resulting binaries confirmed statically linked and stripped; the Dockerfile's stage graph, `COPY --from` references, and default target were checked mechanically; the `apk` community-repository guard was executed under busybox `sh` (Alpine's shell) against both a main-only and a main+community repositories file; the `.dockerignore` patterns were replayed over the real tree to confirm every `COPY` source survives; and the image's binaries were run against `cmd/mockapi`, producing the full claim → events → `complete {exit_code: 0}` → heartbeat flow. The image build itself (`docker compose --profile worker up --build`) has **not** been executed here — no container runtime is available on this machine — so it still needs one run on a host with Docker.
 
-## 4. Verification checklist
+## 4. Stage 0 — unbreaking the loop (client fixes)
+
+The M0 skeleton was built against the mock API. Against the real Job API, four defects made the agent unusable, all of them invisible against the mock. The work is ordered by what unblocks the first real user, and it is tracked in `LabComputePool_MVP_Slice.md` (Stage 0). The lease reaper that belongs to the same stage lives on the API side and is **not** part of this section.
+
+### 4.1 The pepper was never the same on both sides
+
+The pepper is the HMAC key that hashes a worker token. The API verified the seeded worker's token with one value while the seed had hashed it with another, so every worker request against the real API answered 401 — permanently, and without saying why.
+
+**Fixed across four places, on one value:** `deploy/compose.local.yml` now defines the pepper once as a YAML anchor (`x-worker-token-pepper`) and both the `api` and `migrate` services reference it, so the two cannot drift apart again; `api/prisma/seed.ts` falls back to the same value instead of its own `change_me` default; `api/.env.example` documents the same value. The `_replace_in_production` marker is deliberate — `assertNoDevelopmentSecrets` rejects any pepper containing `change_me` in production, so it is the only one of the three that is legal outside development.
+
+### 4.2 Log batches were sized by text, not by the request they became
+
+The reporter counted the bytes of the buffered text against a 64 KB cap, but the API measures the *serialised* body, and the JSON escaping of a log line can be several times its raw length. A batch that the worker believed was small enough was rejected with a 413, and the whole batch was dropped. There was also no line cap, against the API's `ArrayMaxSize(2048)`.
+
+**Fixed by sizing the request instead of the text.** `internal/api` gained `EventsPayloadBytes`, which measures exactly the body `PostEvents` sends, and the reporter now splits its buffer into batches of at most 512 lines and a 60 000-byte serialised body — four kilobytes of headroom under the API's limit. A batch that is still too heavy is halved recursively rather than truncated, so no output is lost because it was large. A failed delivery is retried three times (1 s / 2 s / 4 s) and then dropped with a loud log line, replacing the silent discard.
+
+### 4.3 A 429 or a 403 killed the agent
+
+`IsRetryable` treated only network errors and 5xx as transient, and the scheduler exited the process on any other 4xx. Two answers reached that path: a 429, which is routine when lab machines share a campus NAT and the API throttles per IP; and a 403 on `claim`, which is what a *pending, not-yet-approved* worker gets — so the worker died before it could ever be approved.
+
+**Fixed by splitting the failure modes.** `429` is now retryable. A 403 on `claim` means "waiting for approval": the claim is retried every 30 s while the heartbeat keeps proving the machine is online, because the API deliberately lets a pending worker heartbeat. A 403 on `heartbeat` means the machine was revoked and ends the run with a clear message, as does a 401 anywhere — a wrong token will not start working again.
+
+### 4.4 Two smaller faults
+
+**Truncation split runes.** `line.Text[:maxLineBytes]` could cut a multi-byte character in half, which decodes to a replacement character and permanently stores a garbled line. The cut now walks back to a rune boundary, matching the server's own `truncateLine`.
+
+**`WORKER_ID` was not validated.** The API parses the worker id out of every worker route with `ParseUUIDPipe({ version: '4' })`, so a typo in the environment became a permanent silent 401. The worker now checks the same rule at startup and fails with an explanation. The seed's own check was tightened from "any version 1–5 UUID" to v4 for the same reason.
+
+**Verification:** `go build ./...`, `go vet ./...`, `gofmt -l .`, `go test ./...` and `go test -race ./...` clean. Three suites were added — `internal/api` (error classification, payload measurement against the bytes actually sent), `internal/report` (batch splitting, rune-boundary truncation, retry-then-drop), `internal/config` (startup validation) — and the scheduler suite now covers the pending-approval and revoked paths. The compose stack could not be exercised on the machine this was written on: it has no Docker daemon, so the pepper fix is verified by parsing the file and resolving the anchor, not by running the stack.
+
+## 5. Verification checklist
 
 Run after step 10; the full procedure is defined in `docs/LabComputePool_Worker_Local_Docker_Plan.md`:
 
@@ -138,6 +172,6 @@ Run after step 10; the full procedure is defined in `docs/LabComputePool_Worker_
 4. Resilience: stop mock-api → backoff grows to 60 s → restart → recovers and claims.
 5. `go test ./...`, `go vet`, `gofmt` clean (re-run of step 9).
 
-## 5. Deferred beyond this sequence
+## 6. Deferred beyond this sequence
 
 Enrollment (M1) · real idle detection (DR-7) · output manifest and download relay (M2) · cancel commands (M3) · admission/reaper/retry (API-side) · Pushgateway metrics (M5) · rootless-Docker specifics (Phase 0).

@@ -78,7 +78,18 @@ const DEFAULTS = {
   workerHostname: 'local-worker',
   workerCpuTotal: 4,
   workerMemTotal: 16384,
-  pepper: 'local_development_worker_pepper_change_me',
+  /**
+   * Fallback pepper for the worker-token HMAC.
+   *
+   * It must be the same value the API verifies with, or the seeded worker's
+   * token hash can never be verified and every worker request is rejected with
+   * 401. The API's own development value is therefore used here rather than a
+   * private one: see deploy/compose.local.yml (the `x-worker-token-pepper`
+   * anchor) and api/.env.example. It carries the `_replace_in_production`
+   * marker on purpose, because the application refuses to start in production
+   * with any pepper containing `change_me`.
+   */
+  pepper: 'local_development_worker_pepper_replace_in_production',
   /** Matches the canned job in worker/cmd/mockapi/main.go. */
   imageName: 'alpine:3',
 } as const;
@@ -119,10 +130,13 @@ async function main(): Promise<void> {
   const workerMemTotal = Number(process.env.DEV_WORKER_MEM_TOTAL ?? DEFAULTS.workerMemTotal);
   const pepper = process.env.WORKER_TOKEN_PEPPER ?? DEFAULTS.pepper;
 
+  // The API parses the worker id out of every worker route with
+  // ParseUUIDPipe({ version: '4' }), so only a version 4 UUID is usable. The
+  // check here is the same rule, and it is case-insensitive like the API's.
   if (
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(workerId)
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(workerId)
   ) {
-    throw new Error(`DEV_WORKER_ID must be a UUID, received: ${workerId}`);
+    throw new Error(`DEV_WORKER_ID must be a UUID v4, received: ${workerId}`);
   }
 
   // -------------------------------------------------------------------------

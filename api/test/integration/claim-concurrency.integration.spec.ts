@@ -171,7 +171,7 @@ describeWithDatabase('concurrent job claiming (requires PostgreSQL)', () => {
 
     // The runtime status is now RUNNING; a second claim must return 204 (no work
     // for this machine right now) rather than an error, because the Go worker's
-    // scheduler treats a non-retryable claim error as fatal and exits.
+    // scheduler treats an unexpected claim error as fatal and exits.
     const secondClaim = await request(app.getHttpServer())
       .post(`/workers/${worker.id}/claim`)
       .set('Authorization', `Bearer ${worker.token}`);

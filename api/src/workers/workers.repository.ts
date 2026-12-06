@@ -55,7 +55,7 @@ export interface ClaimResult {
  * real database error, which must still propagate.
  *
  * The distinction matters because of the Go worker's behaviour: its scheduler
- * treats any non-retryable claim error as fatal and exits the process. Reporting
+ * treats an unexpected claim error as fatal and exits the process. Reporting
  * "busy, ask again later" as a 409 would therefore stop the agent instead of
  * making it poll again. The controller answers 204, which the client reads as
  * "nothing available".
@@ -482,8 +482,8 @@ export class WorkersRepository {
    * Sums the bytes already stored for a job's log.
    *
    * Uses `octet_length` rather than `length` so the accounting matches the byte
-   * cap rather than the character count: a multi-byte character must count as its
-   * full encoded size, which is what the worker's 64 KB budget measures.
+   * cap rather than the character count: a multi-byte character must count as
+   * its full encoded size, which is how the worker's batch budget measures it.
    */
   async currentLogBytes(jobId: string): Promise<number> {
     const rows = await this.prisma.$queryRaw<Array<{ total: bigint | null }>>`

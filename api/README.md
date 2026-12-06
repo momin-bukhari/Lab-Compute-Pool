@@ -711,13 +711,21 @@ cp .env.example .env
 | `JWT_SECRET`                                        | Signing secret, at least 32 characters.                                              |
 | `JWT_EXPIRES_IN`                                    | Access token lifetime, for example `15m`.                                            |
 | `CORS_ORIGIN`                                       | Comma-separated allowed browser origins.                                             |
-| `WORKER_TOKEN_PEPPER`                               | Server-side secret mixed into every worker token hash.                               |
+| `WORKER_TOKEN_PEPPER`                               | Server-side secret mixed into every worker token hash. Must be the same value the seed uses, or the seeded worker's token can never be verified and every worker request answers `401`. |
 | `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD`           | Development administrator.                                                           |
 | `SEED_STUDENT_EMAIL`, `SEED_STUDENT_PASSWORD`       | Development student.                                                                 |
 | `DEV_WORKER_ID`, `DEV_WORKER_TOKEN`, `DEV_WORKER_*` | The development worker the seed registers. The Go worker connects with these values. |
 
 `.env` is git-ignored. The example file contains development placeholders only;
 the application refuses to start in production if they are still present.
+
+`WORKER_TOKEN_PEPPER` is the one value that has to agree across two processes:
+the seed hashes the development worker's token with it, and the API verifies
+that token with it. A mismatch is silent — the API simply answers `401` to every
+worker request — so the compose file defines it once (`x-worker-token-pepper`)
+and both the `api` and `migrate` services reference it. `api/prisma/seed.ts`
+falls back to the same value when the variable is not set, which is what keeps a
+bare `npm run db:seed` consistent with the compose stack.
 
 ## Database setup
 
@@ -818,6 +826,10 @@ WORKER_ID=11111111-1111-4111-8111-111111111111 \
 WORKER_TOKEN=dev-worker-token-change-me \
 go run ./cmd/worker
 ```
+
+`WORKER_ID` must be a UUID **version 4**: every worker route parses it with
+`ParseUUIDPipe({ version: '4' })`, and the agent now checks the same rule at
+startup, so a typo is reported immediately instead of as a permanent `401`.
 
 The worker polls for a job every five seconds, streams container output,
 renews its lease every five seconds, and reports completion. Against the seeded

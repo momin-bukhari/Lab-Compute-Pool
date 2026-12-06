@@ -343,12 +343,15 @@ Response `200` (a job is available):
 Response `204` (nothing to do **right now**): no body. This covers an empty queue,
 a machine already running a job, a machine that is not idle, and a machine whose
 registered CPU or memory is smaller than the next queued job requires. They are
-deliberately indistinguishable because the Go scheduler treats any non-retryable
-claim error as fatal and exits, so "busy" or "too small" must look like "nothing
-available" rather than an error.
+deliberately indistinguishable because the Go scheduler treats an unexpected claim
+error as fatal: returning `409` for "busy" would make the agent exit instead of
+polling again, so "busy" or "too small" must look like "nothing available" rather
+than an error.
 
-Errors: `401` for a bad token; `403 WORKER_NOT_APPROVED` for a pending or revoked
-machine that tries to claim.
+Errors: `401` for a bad token — fatal, the agent stops. `403 WORKER_NOT_APPROVED`
+for a pending or revoked machine that tries to claim: the agent treats this as
+"waiting for approval", so it keeps heartbeating (which a pending machine is
+allowed to do) and retries the claim every 30 s instead of exiting.
 
 **Contract note:** the field is `image`, not `image_digest`. When the allow-list
 row has a digest, the value returned is the digest-pinned reference
@@ -375,6 +378,12 @@ Response `200`:
 
 `commands` is always empty until cancellation lands in M3; it is returned rather
 than omitted because the worker decodes it unconditionally.
+
+Errors: `401` for a bad token; `403 WORKER_NOT_APPROVED` for a revoked machine.
+This is the one endpoint that distinguishes the two worker states, and the
+worker relies on that distinction: a `403` here means the machine was revoked,
+so it stops with a clear message instead of polling a pool it is no longer part
+of. A machine that is merely *pending* still heartbeats successfully.
 
 ### `POST /workers/:id/jobs/:jobId/heartbeat`
 
@@ -418,11 +427,17 @@ Response `202`:
 { "accepted": 2 }
 ```
 
-Limits: a batch above 64 KB returns `413`; a single line is truncated to 8 KB
-rather than rejected so one long line does not fail a whole batch; a job's total
-log storage is capped at 5 MB, after which one truncation marker is written and
-later batches are dropped. A stale attempt returns `409`; only `stdout` and
-`stderr` are accepted.
+Limits: a batch above 64 KB returns `413`; a batch above 2048 lines returns `400`;
+a single line is truncated to 8 KB rather than rejected so one long line does not
+fail a whole batch; a job's total log storage is capped at 5 MB, after which one
+truncation marker is written and later batches are dropped. A stale attempt
+returns `409`; only `stdout` and `stderr` are accepted.
+
+The 64 KB limit is measured against the **serialised** request, not against the
+text it carries: the JSON escaping of a line can be several times its raw length.
+The worker therefore sizes a batch by what it will weigh on the wire — at most
+512 lines and a 60 KB serialised body — and splits a larger burst into several
+requests rather than dropping it.
 
 Completion is refused when the lease has already expired (`409 LEASE_LOST`), so a
 late report cannot overwrite a newer attempt.

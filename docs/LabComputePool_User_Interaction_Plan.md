@@ -20,7 +20,7 @@ Header mirrors the architecture report (course line, status "companion walkthrou
    - Single static Go binary, no runtime deps; runs as a **systemd system service** under a dedicated `labpool` service account; journald logs; `/etc/labpool/worker.toml` config; `/var/lib/labpool/outputs/<job-id>/` scratch space.
    - **Options table + tradeoffs:** systemd host service (chosen) vs cron/timer vs tmux/screen vs agent-inside-container (rejected: needs docker.sock mount → violates DR-2 hardening; cron can't hold long-lived state; tmux not boot-safe). → mini decision record W-DR1.
    - Worker state machine: `unapproved → idle-polling → running` ; idle gate per DR-7 (no interactive session AND load1 < threshold sustained 10 min).
-   - **How it "listens" to the NestJS API:** outbound-only loop — heartbeat 5 s, claim poll 5 s, log batches ~1 s/N KB; backoff + local log buffering when API is unreachable; lease-ownership check before reporting (at-least-once per DR-9). Why not WebSocket / LISTEN-NOTIFY: pointer to DR-1 + NFR-6.
+   - **How it "listens" to the NestJS API:** outbound-only loop — heartbeat 5 s, claim poll 5 s, log batches ~1 s (≤512 lines and ≤60 KB serialised per request, split when larger); backoff + local log buffering when API is unreachable; lease-ownership check before reporting (at-least-once per DR-9). Why not WebSocket / LISTEN-NOTIFY: pointer to DR-1 + NFR-6.
 4. **Installing a machine into the pool** *(answers: "installation process")*
    - "Current state" note: labs run Windows today → onboarding step 0 is installing Linux (reimage or dual-boot); v1 supports Linux only (Appendix A covers the Windows-native sketch).
    - Prereq checklist (Linux, Docker Engine, rootless mode verified, egress to API + registry).

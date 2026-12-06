@@ -18,6 +18,19 @@
 # PostgreSQL is bound to the loopback interface only, so it is reachable from the
 # host for `npm run prisma:migrate` but not from the network.
 
+# The pepper is the HMAC key that hashes every worker token before it is stored.
+# The `api` service and the `migrate` service must agree on it: the seed hashes
+# the worker's token with this value, and the API verifies it with the same one.
+# A mismatch makes every worker request fail with 401, permanently and silently.
+#
+# The value is therefore defined once here and referenced by both services, so
+# the two cannot drift apart. It is the same value the seed script falls back to
+# (api/prisma/seed.ts) and the one documented in api/.env.example. It carries the
+# `_replace_in_production` marker on purpose: the application refuses to start in
+# production with any pepper containing `change_me`
+# (api/src/config/env.validation.ts).
+x-worker-token-pepper: &worker-token-pepper local_development_worker_pepper_replace_in_production
+
 services:
   # ---------------------------------------------------------------------------
   # Database
@@ -75,7 +88,7 @@ services:
       JWT_SECRET: local_development_jwt_secret_replace_in_production_please
       JWT_EXPIRES_IN: 15m
       CORS_ORIGIN: http://localhost:5173
-      WORKER_TOKEN_PEPPER: local_development_worker_pepper_replace_in_production
+      WORKER_TOKEN_PEPPER: *worker-token-pepper
       # Seed accounts, created by the one-off `seed` service below.
       SEED_ADMIN_EMAIL: admin@labpool.local
       SEED_ADMIN_PASSWORD: admin_dev_password
@@ -125,7 +138,7 @@ services:
     environment:
       NODE_ENV: development
       DATABASE_URL: postgresql://labpool:labpool_dev@postgres:5432/labpool
-      WORKER_TOKEN_PEPPER: local_development_worker_pepper_replace_in_production
+      WORKER_TOKEN_PEPPER: *worker-token-pepper
       SEED_ADMIN_EMAIL: admin@labpool.local
       SEED_ADMIN_PASSWORD: admin_dev_password
       SEED_STUDENT_EMAIL: student@labpool.local

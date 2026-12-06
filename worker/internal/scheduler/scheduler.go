@@ -30,6 +30,12 @@ const (
 	maxBackoff    = 60 * time.Second // cap on the exponential growth
 	memInfoPath   = "/proc/meminfo"
 	memFreePrefix = "MemFree:"
+
+	// How often the claim is retried while the machine is known but not yet
+	// approved. The API deliberately lets a pending worker heartbeat, so the
+	// agent stays alive and keeps proving it is online until an administrator
+	// approves it.
+	approvalWaitInterval = 30 * time.Second
 )
 
 // Client is the scheduler's view of internal/api.Client: the claim poll and
@@ -95,16 +101,18 @@ func New(client Client, runner Runner, reporter Reporter, idle IdleWatcher, poll
 	}
 }
 
-// Run drives the worker until ctx is cancelled or the API answers a claim
-// with a non-retryable error, returning nil only for the graceful path. The
-// worker heartbeat runs on its own ticker throughout, so a long job or a
-// backoff sleep never starves the API's 30 s liveness sweep.
+// Run drives the worker until ctx is cancelled or the API refuses it for good —
+// a rejected token on the claim, or a revoked machine on the heartbeat —
+// returning nil only for the graceful path. The worker heartbeat runs on its
+// own ticker throughout, so a long job or a backoff sleep never starves the
+// API's 30 s liveness sweep.
 func (s *Scheduler) Run(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	hbDone := make(chan struct{})
+	fatal := make(chan error, 1)
 	go func() {
 		defer close(hbDone)
-		s.heartbeatLoop(runCtx)
+		s.heartbeatLoop(runCtx, fatal)
 	}()
 	defer func() {
 		cancel()
@@ -118,6 +126,8 @@ func (s *Scheduler) Run(ctx context.Context) error {
 		select {
 		case <-runCtx.Done():
 			return nil
+		case err := <-fatal:
+			return err
 		case <-timer.C:
 		}
 		// A shutdown racing the timer must still stop claiming.
@@ -135,16 +145,25 @@ func (s *Scheduler) Run(ctx context.Context) error {
 
 // pollTick performs one poll cycle — gate on the idle watcher, claim,
 // classify — and returns the updated failure count, how long to sleep before
-// the next tick, and an error only for a non-retryable claim failure (bad
-// token, revoked worker) that Run surfaces to main. Retryable failures
-// (network, 5xx) back off exponentially; every success (204 or a granted
-// job) resets the backoff.
+// the next tick, and an error only for a claim failure the API will not resolve
+// by being asked again (a rejected token), which Run surfaces to main.
+// Retryable failures (network, 429, 5xx) back off exponentially; every success
+// (204 or a granted job) resets the backoff.
+//
+// A 403 on the claim is not a failure at all: the machine is registered but
+// not yet approved, which is the state every worker starts in. The agent
+// keeps heartbeating — the API allows a pending worker to do so — and retries
+// the claim on a slow interval until an administrator approves it.
 func (s *Scheduler) pollTick(ctx context.Context, failures int) (int, time.Duration, error) {
 	if !s.idle.IsIdle() {
 		return failures, s.poll, nil
 	}
 	spec, granted, err := s.client.Claim()
 	switch {
+	case err != nil && api.IsForbidden(err):
+		log.Printf("scheduler: claim refused (403) — waiting for approval, retrying in %s",
+			approvalWaitInterval)
+		return failures, approvalWaitInterval, nil
 	case err != nil && api.IsRetryable(err):
 		failures++
 		delay := backoffDuration(failures)
@@ -216,7 +235,11 @@ func (s *Scheduler) complete(spec api.JobSpec, exitCode int, timedOut bool) {
 // heartbeatLoop pushes the worker heartbeat every poll interval until ctx is
 // cancelled, independently of the claim loop so job mode and backoff sleeps
 // never stop the liveness signal (API sweep: offline after 30 s).
-func (s *Scheduler) heartbeatLoop(ctx context.Context) {
+//
+// A 403 means the machine was revoked and a 401 means its token is no longer
+// accepted. Both are final — the machine is no longer part of the pool — so
+// they are reported as fatal and end the run instead of being retried forever.
+func (s *Scheduler) heartbeatLoop(ctx context.Context, fatal chan<- error) {
 	ticker := time.NewTicker(s.poll)
 	defer ticker.Stop()
 	for {
@@ -224,34 +247,57 @@ func (s *Scheduler) heartbeatLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.sendHeartbeat()
 		}
+		err := s.sendHeartbeat()
+		switch {
+		case err == nil:
+		case api.IsForbidden(err):
+			s.reportFatal(fatal, fmt.Errorf(
+				"scheduler: worker heartbeat refused (403) — this worker has been revoked: %w", err))
+			return
+		case api.IsUnauthorized(err):
+			s.reportFatal(fatal, fmt.Errorf(
+				"scheduler: worker heartbeat rejected (401) — the worker token is not accepted: %w", err))
+			return
+		default:
+			log.Printf("scheduler: worker heartbeat failed: %v", err)
+		}
+	}
+}
+
+// reportFatal hands a fatal error to Run without blocking: the channel is
+// buffered, and the send is skipped if Run has already returned.
+func (s *Scheduler) reportFatal(fatal chan<- error, err error) {
+	select {
+	case fatal <- err:
+	default:
 	}
 }
 
 // sendHeartbeat reports load/occupancy and logs any server-pushed commands.
 // M0 logs them raw: only `cancel` exists in the contract and it is wired in
 // M3. A failed metric read skips the push rather than reporting a
-// fabricated value.
-func (s *Scheduler) sendHeartbeat() {
+// fabricated value. The API's rejection, if any, is returned to the caller so
+// it can decide whether the machine is still a member of the pool.
+func (s *Scheduler) sendHeartbeat() error {
 	load1, err := s.idle.Load1()
 	if err != nil {
 		log.Printf("scheduler: heartbeat skipped: %v", err)
-		return
+		return nil
 	}
 	memFree, err := memFreeMB()
 	if err != nil {
 		log.Printf("scheduler: heartbeat skipped: %v", err)
-		return
+		return nil
 	}
 	res, err := s.client.Heartbeat(load1, memFree, int(s.active.Load()), s.idle.IsIdle())
 	if err != nil {
-		log.Printf("scheduler: worker heartbeat failed: %v", err)
-		return
+		return err
 	}
 	for _, cmd := range res.Commands {
 		log.Printf("scheduler: command %q received — not implemented until M3", cmd)
 	}
+	return nil
 }
 
 // memFreeMB reads the MemFree field of /proc/meminfo in MB for the heartbeat

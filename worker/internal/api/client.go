@@ -78,15 +78,40 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("api: %s %s: status %d: %s", e.Method, e.Path, e.Status, e.Body)
 }
 
-// IsRetryable reports whether err is transient: a network failure or a 5xx
-// response. The scheduler backs off on these and retries later.
+// IsRetryable reports whether err is transient: a network failure, a 429 (the
+// API throttles per IP, and a campus NAT makes 429 realistic for a single
+// lab machine), or a 5xx response. The scheduler backs off on these and
+// retries later.
+//
+// 401, 403 and 409 are deliberately not retryable: a wrong token, a pending or
+// revoked machine, and a lost lease are all decided by the server and will
+// not change by asking again immediately.
 func IsRetryable(err error) bool {
 	var ue *url.Error
 	if errors.As(err, &ue) {
 		return true
 	}
 	var se *StatusError
-	return errors.As(err, &se) && se.Status >= 500
+	if !errors.As(err, &se) {
+		return false
+	}
+	return se.Status == http.StatusTooManyRequests || se.Status >= 500
+}
+
+// IsForbidden reports whether err is the 403 from a worker endpoint: the
+// machine is known and holds a valid token, but is not allowed to perform the
+// request. On claim it means "not approved yet"; on heartbeat it means
+// "revoked".
+func IsForbidden(err error) bool {
+	var se *StatusError
+	return errors.As(err, &se) && se.Status == http.StatusForbidden
+}
+
+// IsUnauthorized reports whether err is the 401 from a worker endpoint: the
+// token is missing or wrong. Retrying cannot fix it, so the worker must stop.
+func IsUnauthorized(err error) bool {
+	var se *StatusError
+	return errors.As(err, &se) && se.Status == http.StatusUnauthorized
 }
 
 // IsLeaseLost reports whether err is the 409 from the job heartbeat: the
@@ -191,15 +216,11 @@ func (c *Client) JobHeartbeat(jobID string, attemptNo int) (Lease, error) {
 }
 
 // PostEvents delivers one batch of log lines (flushed per the reporter's
-// 1 s / 64 KB policy) and expects 202.
+// 1 s / 60 KB policy) and expects 202.
 func (c *Client) PostEvents(jobID string, attemptNo int, batch []LogLine) error {
 	path := c.jobPath(jobID, "events")
-	payload := struct {
-		AttemptNo int       `json:"attempt_no"`
-		Batch     []LogLine `json:"batch"`
-	}{attemptNo, batch}
 
-	status, body, err := c.post(path, payload)
+	status, body, err := c.post(path, eventsPayload{AttemptNo: attemptNo, Batch: batch})
 	if err != nil {
 		return err
 	}
@@ -207,6 +228,32 @@ func (c *Client) PostEvents(jobID string, attemptNo int, batch []LogLine) error 
 		return newStatusError(path, status, body)
 	}
 	return nil
+}
+
+// eventsPayload is the body of the events request. It is a named type rather
+// than an inline struct so that the reporter can measure the exact bytes that
+// PostEvents will put on the wire.
+type eventsPayload struct {
+	AttemptNo int       `json:"attempt_no"`
+	Batch     []LogLine `json:"batch"`
+}
+
+// EventsPayloadBytes returns the serialised size of the body PostEvents sends
+// for this batch.
+//
+// The API rejects a batch whose serialised form exceeds 64 KB with a 413, so
+// the reporter has to know the size before it posts. Measuring the serialised
+// body — rather than the text it contains — is the only way to stay under that
+// limit: the JSON escaping of a line can be several times its raw length.
+//
+// The envelope is included, so the number is marginally larger than what the
+// server measures, which keeps the worker on the safe side of the limit.
+func EventsPayloadBytes(attemptNo int, batch []LogLine) (int, error) {
+	payload, err := json.Marshal(eventsPayload{AttemptNo: attemptNo, Batch: batch})
+	if err != nil {
+		return 0, fmt.Errorf("api: encode events payload: %w", err)
+	}
+	return len(payload), nil
 }
 
 // Complete posts the terminal result for an attempt and expects 200.

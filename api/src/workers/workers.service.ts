@@ -60,10 +60,11 @@ export class WorkersService {
    *   - the machine is already running a job,
    *   - the machine is not idle.
    *
-   * They are unified because the worker's scheduler treats any non-retryable
-   * claim error as fatal: returning 409 for "busy" would make the agent exit
-   * instead of polling again. Eligibility is therefore decided inside the claim
-   * transaction, where it can be enforced atomically.
+   * They are unified because the worker's scheduler treats an unexpected claim
+   * error as fatal: returning 409 for "busy" would make the agent exit instead
+   * of polling again. (The one error it tolerates on claim is 403, which means
+   * "not approved yet" — it waits and retries.) Eligibility is therefore
+   * decided inside the claim transaction, where it can be enforced atomically.
    */
   async claimJob(workerId: string): Promise<ClaimedJobSpec | null> {
     const worker = await this.repository.findWorkerForAuth(workerId);

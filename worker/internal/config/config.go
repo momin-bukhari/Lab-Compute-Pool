@@ -12,8 +12,18 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"regexp"
 	"time"
 )
+
+// uuidV4Pattern matches the canonical text form of a version 4 UUID.
+//
+// It is the same rule the API applies to the worker id in every worker route
+// (ParseUUIDPipe({ version: '4' })), so a worker configured with an id the API
+// would reject fails here, at startup, with an explanation — instead of
+// answering 401 on every request for the lifetime of the process. The match is
+// case-insensitive, as the API's own check is.
+var uuidV4Pattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 // Config is the fully validated environment configuration for one worker
 // process. It is constructed once at startup and never mutated.
@@ -55,6 +65,12 @@ func Load() (Config, error) {
 	}
 	if cfg.WorkerID == "" {
 		return Config{}, fmt.Errorf("config: WORKER_ID is required")
+	}
+	if !uuidV4Pattern.MatchString(cfg.WorkerID) {
+		return Config{}, fmt.Errorf(
+			"config: WORKER_ID %q is not a valid UUID v4 — every worker route requires one "+
+				"(the API parses it with ParseUUIDPipe version 4)",
+			cfg.WorkerID)
 	}
 
 	if v := os.Getenv("POLL_INTERVAL"); v != "" {

@@ -568,13 +568,17 @@ The worker-facing rules:
 
 - `claimJob` returns `null` for three situations that must look identical to the Go
   client: empty queue, machine already running a job, machine not idle. They are
-  unified because the Go scheduler treats any non-retryable claim error as fatal and
+  unified because the Go scheduler treats an unexpected claim error as fatal and
   exits, so "busy" must look like "nothing available".
-- `heartbeat` records the sample and returns `{ commands: [] }`.
+- `heartbeat` records the sample and returns `{ commands: [] }`. It fails with `403`
+  only for a **revoked** machine: a pending machine heartbeats successfully, which
+  is what lets the Go agent keep waiting for approval instead of exiting.
 - `renewLease` checks ownership, attempt number and job state, then extends inside
   an UPDATE with the same predicates, so a worker cannot revive a lease it does not
   hold.
-- `appendEvents` enforces the 64 KB batch cap, truncates each line to 8 KB, and
+- `appendEvents` enforces the 64 KB batch cap against the **serialised** batch (the
+  JSON escaping of a line can be several times its raw length, so the text size is
+  not the request size), truncates each line to 8 KB, and
   caps the job's total log at 5 MB with a one-time truncation marker. It re-checks
   the lease inside the transaction, so a stale worker cannot write to a newer
   attempt.

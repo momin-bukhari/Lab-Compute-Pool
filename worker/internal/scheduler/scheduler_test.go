@@ -408,3 +408,137 @@ func TestRunReturnsNonRetryableClaimError(t *testing.T) {
 		t.Fatal("Run did not return on a non-retryable claim error")
 	}
 }
+
+// TestPollTickForbiddenClaimWaitsForApproval: a worker that is registered but
+// not yet approved is refused with a 403. That is not a failure — it is the
+// state every machine starts in — so the agent must keep running and retry.
+func TestPollTickForbiddenClaimWaitsForApproval(t *testing.T) {
+	forbidden := &api.StatusError{Method: "POST", Path: "/claim", Status: 403, Body: "not approved"}
+	c := &fakeClient{claims: []claimResult{{err: forbidden}}}
+	s := newTestScheduler(c, &fakeRunner{}, &fakeReporter{}, fakeIdle{idle: true})
+
+	next, delay, err := s.pollTick(context.Background(), 0)
+	if err != nil {
+		t.Fatalf("pollTick: %v — a pending approval must not stop the worker", err)
+	}
+	if delay != approvalWaitInterval {
+		t.Errorf("delay = %s, want %s", delay, approvalWaitInterval)
+	}
+	if next != 0 {
+		t.Errorf("failure count = %d, want 0 — a refusal is not a failed claim", next)
+	}
+}
+
+// TestRunKeepsRunningWhileAwaitingApproval is the crash-loop this replaces:
+// before, the 403 on claim was fatal and the worker died before it could ever
+// be approved.
+func TestRunKeepsRunningWhileAwaitingApproval(t *testing.T) {
+	forbidden := &api.StatusError{Method: "POST", Path: "/claim", Status: 403, Body: "not approved"}
+	c := &fakeClient{claims: []claimResult{{err: forbidden}}}
+	s := newTestScheduler(c, &fakeRunner{}, &fakeReporter{}, fakeIdle{idle: true, load1: 0.2})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+
+	// The heartbeat must keep flowing while the machine waits for approval:
+	// the API lets a pending worker heartbeat so an administrator can see it
+	// come online.
+	deadline := time.After(2 * time.Second)
+	for {
+		_, beats := c.snapshot()
+		if beats >= 2 {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("Run returned %v, want the worker to stay alive while pending approval", err)
+		case <-deadline:
+			t.Fatalf("no heartbeats while pending approval (beats=%d)", beats)
+		case <-time.After(time.Millisecond):
+		}
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return after cancel")
+	}
+}
+
+// TestRunReturnsErrorWhenWorkerIsRevoked: a 403 on the heartbeat means the
+// machine was revoked, which is final — the agent must stop rather than poll
+// a pool it is no longer part of.
+func TestRunReturnsErrorWhenWorkerIsRevoked(t *testing.T) {
+	revoked := &api.StatusError{Method: "POST", Path: "/workers/x/heartbeat", Status: 403, Body: "revoked"}
+	c := &fakeClient{
+		claims: []claimResult{{granted: false}}, // 204 — no work
+		hbErr:  revoked,
+	}
+	s := newTestScheduler(c, &fakeRunner{}, &fakeReporter{}, fakeIdle{idle: true, load1: 0.2})
+
+	done := make(chan error, 1)
+	go func() { done <- s.Run(context.Background()) }()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Run returned nil, want an error for a revoked worker")
+		}
+		if !errors.Is(err, revoked) {
+			t.Errorf("Run: %v, want the wrapped 403", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return after the worker was revoked")
+	}
+}
+
+// TestRunReturnsErrorWhenHeartbeatIsUnauthorized: a rejected token will not
+// start working again, so the agent must stop.
+func TestRunReturnsErrorWhenHeartbeatIsUnauthorized(t *testing.T) {
+	rejected := &api.StatusError{Method: "POST", Path: "/workers/x/heartbeat", Status: 401, Body: "unauthorized"}
+	c := &fakeClient{
+		claims: []claimResult{{granted: false}},
+		hbErr:  rejected,
+	}
+	s := newTestScheduler(c, &fakeRunner{}, &fakeReporter{}, fakeIdle{idle: true, load1: 0.2})
+
+	done := make(chan error, 1)
+	go func() { done <- s.Run(context.Background()) }()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Run returned nil, want an error for a rejected token")
+		}
+		if !errors.Is(err, rejected) {
+			t.Errorf("Run: %v, want the wrapped 401", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return after the token was rejected")
+	}
+}
+
+// TestPollTickTooManyRequestsBacksOff: the API throttles per IP, and lab
+// machines behind one campus NAT share an address, so a 429 is expected and
+// must be survived rather than treated as fatal.
+func TestPollTickTooManyRequestsBacksOff(t *testing.T) {
+	throttled := &api.StatusError{Method: "POST", Path: "/claim", Status: 429, Body: "slow down"}
+	c := &fakeClient{claims: []claimResult{{err: throttled}}}
+	s := newTestScheduler(c, &fakeRunner{}, &fakeReporter{}, fakeIdle{idle: true})
+
+	next, delay, err := s.pollTick(context.Background(), 0)
+	if err != nil {
+		t.Fatalf("pollTick: %v — a throttled claim must not stop the worker", err)
+	}
+	if next != 1 {
+		t.Errorf("failure count = %d, want 1", next)
+	}
+	if delay != baseBackoff {
+		t.Errorf("delay = %s, want %s", delay, baseBackoff)
+	}
+}

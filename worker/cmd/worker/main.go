@@ -70,8 +70,10 @@ func main() {
 	}
 
 	// Run returns nil on the graceful path (signal). A non-nil error is a
-	// non-retryable claim failure — a bad or revoked token — which must stop
-	// the agent rather than be retried forever.
+	// failure the API will not resolve by being asked again — a rejected token,
+	// or a machine that has been revoked — which must stop the agent rather
+	// than be retried forever. A machine that is merely pending approval is
+	// not one of these: the scheduler waits for it and keeps heartbeating.
 	if err := sched.Run(ctx); err != nil {
 		log.Fatalf("worker: stopped: %v", err)
 	}

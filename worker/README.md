@@ -7,10 +7,10 @@ The worker agent is the Lab Compute Pool's only on-machine component. One instan
 ## Responsibilities
 
 - **Idle detection** — in M0, a stub reporting idle unconditionally (the real gate: no interactive session *and* `load1` below threshold sustained for 10 minutes via `loginctl`/`who`, DR-7 — lands with `IDLE_GATE`).
-- **Work acquisition** — poll `POST /workers/:id/claim` every `POLL_INTERVAL`; back off exponentially (5 → 60 s cap) when the API is unreachable; accept a job only when claiming is permitted.
+- **Work acquisition** — poll `POST /workers/:id/claim` every `POLL_INTERVAL`; back off exponentially (5 → 60 s cap) when the API is unreachable or throttles the request; accept a job only when claiming is permitted. A machine that is not yet approved is not an error: the claim is retried every 30 s while the heartbeat keeps proving the machine is online.
 - **Isolated execution** — build and run the hardened `docker run` invocation (architecture DR-2), stream stdout/stderr, enforce the job timeout.
-- **Honest reporting** — batch logs, renew the lease every 5 s, post `complete` with exit code and `timed_out`.
-- **Resilience** — survive API outages without crashing; requeue semantics are owned by the API-side lease reaper (DR-9).
+- **Honest reporting** — batch logs by the size of the request they will make, renew the lease every 5 s, post `complete` with exit code and `timed_out`.
+- **Resilience** — survive API outages without crashing; requeue semantics are owned by the API-side lease reaper (DR-9). A throttled or briefly unavailable API is waited out; a revoked machine or a rejected token stops the agent instead of looping.
 
 ## Module map
 
@@ -35,10 +35,11 @@ classDiagram
     }
     class APIClient["internal/api — Client"] {
         +Claim() (JobSpec, bool, error)
-        +Heartbeat(load1 float64, ...) PushResult
+        +Heartbeat(load1 float64, ...) (PushResult, error)
         +JobHeartbeat(jobID string, attemptNo int) (Lease, error)
-        +PostEvents(jobID string, batch []LogLine) error
+        +PostEvents(jobID string, attemptNo int, batch []LogLine) error
         +Complete(jobID string, result Result) error
+        +IsRetryable(err) bool
     }
     class Scheduler["internal/scheduler — Scheduler"] {
         +Run(ctx) error
@@ -48,14 +49,13 @@ classDiagram
     }
     class Runner["internal/runner — Runner"] {
         +BuildArgs(spec JobSpec) []string
-        +Start(ctx) (Process, error)
+        +Start(ctx, spec, emit) (Process, error)
         +Wait() (exitCode int, timedOut bool)
     }
     class Reporter["internal/report — Reporter"] {
-        +Batch(lines []LogLine)
-        +flush() — every 1 s or 64 KB
-        +HeartbeatLoop(ctx, 5 s)
-        +Complete(exitCode int, timedOut bool)
+        +Begin(jobID string, attemptNo int)
+        +Emit(line LogLine)
+        +Complete(exitCode int, timedOut bool) error
     }
     class IdleWatcher["internal/idle — IdleWatcher"] {
         +Load1() (float64, error)
@@ -72,7 +72,7 @@ classDiagram
     MockAPI ..> APIClient : served by the real API in production
 ```
 
-Dependency direction is strictly `cmd → internal/*`; no `internal` package imports another except through `WorkerMain`-wired construction. `Runner` never talks to the API directly — all network I/O flows through `Reporter` and `Scheduler`.
+Dependency direction is strictly `cmd → internal/*`. The `internal/api` package is the exception: `internal/report` and `internal/runner` import it for the shared wire types and the typed HTTP client, and nothing else crosses a package boundary. `Runner` never talks to the API directly — all network I/O flows through `Reporter` and `Scheduler`.
 
 ## Claim-to-complete flow
 
@@ -92,8 +92,10 @@ sequenceDiagram
         SC->>API: POST /workers/:id/claim (Bearer WORKER_TOKEN)
         alt no job available
             API-->>SC: 204 — sleep until next tick
-        else API error / unreachable
-            API-->>SC: 5xx / network error — exponential backoff 5→10→20→40→60 s, reset on success
+        else API error / unreachable / throttled
+            API-->>SC: 429 / 5xx / network error — exponential backoff 5→10→20→40→60 s, reset on success
+        else not approved yet
+            API-->>SC: 403 — wait 30 s and retry the claim; the heartbeat keeps flowing
         else job granted
             API-->>SC: 200 {job_id, attempt_no, image, command[], cpu, memory_mb, timeout_s, lease_expires_at}
         end
@@ -103,7 +105,7 @@ sequenceDiagram
     RN->>DF: docker run --rm --network none --cpus <cpu> --memory <mem_mb>m<br/>--pids-limit 128 --read-only --tmpfs /tmp --cap-drop ALL<br/>--security-opt no-new-privileges --user 1000 labpool-job-<job>-<attempt> <image> <command…>
     loop while container runs
         RN->>RP: stdout/stderr lines
-        RP->>API: POST …/events {attempt_no, batch:[{ts, stream, text}]} (flush ≤1 s / ≤64 KB)
+        RP->>API: POST …/events {attempt_no, batch:[{ts, stream, text}]} (flush ≤1 s; ≤512 lines and ≤60 KB per request, split if needed)
         RP->>API: POST …/jobs/:jobId/heartbeat (5 s) → lease_expires_at renewed (TTL 15 s)
         alt lease renewed
             API-->>RP: 200 {lease_expires_at}
@@ -136,7 +138,7 @@ stateDiagram-v2
     revoked --> [*]
 ```
 
-Guards: `idle_polling → running` fires only when the claim transaction admits the job. The worker leaves the idle pool instantly on user activity or load (DR-7; running jobs continue niced). In M0 there is no enrollment or admin approval — the worker starts straight into `idle_polling` with a shared dev token.
+Guards: `idle_polling → running` fires only when the claim transaction admits the job. The worker leaves the idle pool instantly on user activity or load (DR-7). A job that is already running is not re-prioritised — the agent applies no `nice`/`ionice` to it. In M0 there is no enrollment or admin approval — the worker starts straight into `idle_polling` with a shared dev token.
 
 ## Job attempt lifecycle (as seen by this agent)
 
@@ -157,13 +159,16 @@ Retry semantics are **machine failure only** (implementation plan I-DR3): exit �
 |---|---|---|
 | `cmd/worker/main.go` | `package main` | Entry point of the agent binary. Loads env config, constructs and wires `config → api.Client + idle.IdleWatcher → runner.Runner + report.Reporter → scheduler.Scheduler`, starts the poll loop, and shuts down gracefully on SIGTERM/SIGINT (stop claiming; let the in-flight job finish or abandon the lease to the reaper). |
 | `cmd/mockapi/main.go` | `package main` | Throwaway local dev stub of the NestJS Job API (M0 only, plan §3.3 contract subset). Single `net/http` binary on `:8080`; serves one canned job (`MOCK_IMAGE`, `MOCK_COMMAND`) then `204` after completion; logs all received events/heartbeats. Never used in production. |
-| `internal/config/config.go` | `package config` | Loads and validates environment configuration: `API_URL`, `WORKER_TOKEN`, `WORKER_ID`, `POLL_INTERVAL` (default `5s`), `IDLE_GATE` (default off), `DOCKER_BIN` (default `docker`). Fails fast on missing required values. |
-| `internal/api/client.go` | `package api` | Typed JSON/HTTP client for the five worker-facing endpoints: `claim`, worker `heartbeat`, job `heartbeat` (lease renew), `events` (log batch ingest), `complete`. Bearer auth; timeouts; error classification (204 vs 409 lease-lost vs 5xx vs network) exposed so the scheduler can back off. |
-| `internal/scheduler/scheduler.go` | `package scheduler` | Owns the poll loop: tick every `POLL_INTERVAL`, POST claim; `204` → sleep; network/5xx → exponential backoff 5→10→20→40→60 s cap, reset on success; `200` → job mode (runner + reporter + heartbeats, await exit, POST complete) → resume polling. Gates claiming on the idle watcher; dispatches commands arriving in heartbeat/claim responses (parsed and logged in M0 — only `cancel` is defined, wired in M3); treats `409` on the job heartbeat as lease-lost and stops reporting for the attempt. |
-| `internal/scheduler/scheduler_test.go` | `package scheduler` | Unit tests for backoff growth/reset and the claim/job-mode state transitions against a mocked API and runner. |
+| `internal/config/config.go` | `package config` | Loads and validates environment configuration: `API_URL`, `WORKER_TOKEN`, `WORKER_ID`, `POLL_INTERVAL` (default `5s`), `IDLE_GATE` (default off), `DOCKER_BIN` (default `docker`). Fails fast on missing required values. `WORKER_ID` must be a UUID v4 — the same rule the API applies to the worker id in every route — so a typo is reported at startup instead of as a permanent silent 401. |
+| `internal/api/client.go` | `package api` | Typed JSON/HTTP client for the five worker-facing endpoints: `claim`, worker `heartbeat`, job `heartbeat` (lease renew), `events` (log batch ingest), `complete`. Bearer auth; timeouts; error classification (204 vs 409 lease-lost vs 429 vs 403 vs 401 vs 5xx vs network) exposed so the scheduler can back off or stop. `EventsPayloadBytes` measures the body the client actually sends, so the reporter can size a batch against the API's 64 KB limit. |
+| `internal/scheduler/scheduler.go` | `package scheduler` | Owns the poll loop: tick every `POLL_INTERVAL`, POST claim; `204` → sleep; network/`429`/`5xx` → exponential backoff 5→10→20→40→60 s cap, reset on success; `403` on claim → the machine is not approved yet, so the claim is retried every 30 s while the heartbeat keeps proving it is online; `401` → the token is wrong, so the agent stops; `200` → job mode (runner + reporter + heartbeats, await exit, POST complete) → resume polling. Gates claiming on the idle watcher; dispatches commands arriving in heartbeat/claim responses (parsed and logged in M0 — only `cancel` is defined, wired in M3); treats `409` on the job heartbeat as lease-lost and stops reporting for the attempt. A `403` on the heartbeat means the machine was revoked, and ends the run. |
+| `internal/scheduler/scheduler_test.go` | `package scheduler` | Unit tests for backoff growth/reset and the claim/job-mode state transitions against a mocked API and runner, including the `403`-while-pending and `403`-after-revocation paths. |
 | `internal/runner/runner.go` | `package runner` | Builds the hardened `docker run` flag set as a pure, unit-testable function, then `os/exec`s it with `DOCKER_BIN`. Streams stdout/stderr line-wise to the reporter; enforces `timeout_s` via context cancellation → `docker kill`, surfacing `timed_out=true`. Owns container naming `labpool-job-<job>-<attempt>`. |
 | `internal/runner/runner_test.go` | `package runner` | Unit tests for the flag builder: exact flag set, ordering, and values derived from a job spec (cpus, memory, timeout, name). |
-| `internal/report/reporter.go` | `package report` | Log batching and delivery: buffer lines, flush every 1 s or at 64 KB, truncate lines > 8 KB. Job lease heartbeat every 5 s while running. `complete` with `exit_code`/`timed_out`. Later milestones: output manifest upload (download relay) and Pushgateway metric push (DR-10). |
+| `internal/report/reporter.go` | `package report` | Log batching and delivery: buffer lines, flush every 1 s, and size each request by what it weighs on the wire — at most 512 lines and a 60 KB serialised body, split rather than dropped when a burst exceeds it. Lines > 8 KB are truncated on a rune boundary. A failed delivery is retried three times (1 s / 2 s / 4 s) before the batch is dropped, and the drop is logged loudly. Job lease heartbeat every 5 s while running. `complete` with `exit_code`/`timed_out`. Later milestones: output manifest upload (download relay) and Pushgateway metric push (DR-10). |
+| `internal/report/reporter_test.go` | `package report` | Unit tests for the batching arithmetic (a 5 000-line burst arrives as several batches inside the API's limits, with nothing lost), the rune-boundary truncation, and the retry-then-drop delivery path. |
+| `internal/api/client_test.go` | `package api` | Unit tests for the error classification (`429` is retryable, `401`/`403`/`409` are not) and for the payload measurement matching the bytes actually sent. |
+| `internal/config/config_test.go` | `package config` | Unit tests for the startup validation, including the UUID v4 requirement on `WORKER_ID`. |
 | `internal/idle/idle.go` | `package idle` | Idle detection. M0 stub: reads `/proc/loadavg` for the heartbeat payload and reports idle unconditionally. Real gate (no interactive session **and** `load1` sustained < threshold for 10 min) arrives with DR-7 behind `IDLE_GATE`. |
 | `go.mod` | module `labpool/worker` | Module definition: `go 1.25`, standard library only — zero external dependencies by design (the worker ships as a static binary to lab machines). |
 | `go.sum` | checksums | Empty: the module currently has no external dependencies. Maintained exclusively by the `go` tool; supports no comments and must not be hand-edited. |
@@ -184,7 +189,7 @@ docker build --platform linux/amd64 --target standalone \
 
 ## Testing
 
-`go test ./...` runs the unit suites: flag builder (`internal/runner`) and backoff/claim logic (`internal/scheduler`). Full verification procedures (no-network proof, timeout kill, backoff resilience, kill-mid-job requeue) are defined in the M0 verification checklist in `docs/LabComputePool_Worker_Local_Docker_Plan.md`.
+`go test ./...` runs the unit suites: flag builder (`internal/runner`), backoff/claim logic (`internal/scheduler`), error classification and payload sizing (`internal/api`), log batching and truncation (`internal/report`), and startup validation (`internal/config`). `go test -race ./...` runs the same suites under the race detector. Full verification procedures (no-network proof, timeout kill, backoff resilience, kill-mid-job requeue) are defined in the M0 verification checklist in `docs/LabComputePool_Worker_Local_Docker_Plan.md`.
 
 ## Deferred (out of scope for M0)
 
