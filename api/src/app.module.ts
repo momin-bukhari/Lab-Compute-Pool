@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
+import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { ConfigurationModule } from './config/configuration.module';
 import { DatabaseModule } from './database/database.module';
@@ -31,6 +32,7 @@ import { HealthModule } from './health/health.module';
   imports: [
     ConfigurationModule,
     DatabaseModule,
+    ScheduleModule.forRoot(),
     // A global default rate limit protects every route. Individual routes tighten
     // it (login) or would relax it if a high-frequency worker route needed that.
     // The default is generous enough for a dashboard polling job status.

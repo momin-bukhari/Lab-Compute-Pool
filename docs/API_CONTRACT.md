@@ -592,9 +592,9 @@ revoked worker (re-enrolment is required) or an unknown id (`404`).
 
 ### `POST /workers/:id/revoke`
 
-Revokes a worker and deletes its leases. `204` on success and when already
-revoked. The in-flight attempt is reconciled by the reaper (M2), not silently
-marked finished.
+Revokes a worker. `204` on success and when already revoked. New worker
+requests receive `403`. The lease reaper marks any in-flight attempt `LOST`
+at lease expiry and requeues the job if it has attempts remaining.
 
 ### `GET /images`
 

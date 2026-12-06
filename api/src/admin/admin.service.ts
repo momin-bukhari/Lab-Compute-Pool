@@ -75,9 +75,8 @@ export class AdminService {
   /**
    * Revokes a worker so it can no longer poll for or report on work.
    *
-   * Revocation is idempotent. The lease the machine holds is removed, so it cannot
-   * renew it; the in-flight attempt is left for the reaper to reconcile (M2), which
-   * is documented in docs/API_CONTRACT.md rather than silently marked failed here.
+   * Revocation is idempotent. The worker loses access immediately, and the
+   * lease reaper reconciles any in-flight attempt when its lease expires.
    */
   async revokeWorker(workerId: string): Promise<void> {
     const worker = await this.repository.findWorkerById(workerId);

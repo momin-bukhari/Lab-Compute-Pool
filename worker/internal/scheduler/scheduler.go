@@ -105,7 +105,7 @@ func New(client Client, runner Runner, reporter Reporter, idle IdleWatcher, poll
 // a rejected token on the claim, or a revoked machine on the heartbeat —
 // returning nil only for the graceful path. The worker heartbeat runs on its
 // own ticker throughout, so a long job or a backoff sleep never starves the
-// API's 30 s liveness sweep.
+// API's 60 s liveness check.
 func (s *Scheduler) Run(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	hbDone := make(chan struct{})
@@ -200,7 +200,7 @@ func backoffDuration(failures int) time.Duration {
 // executeJob runs one claimed attempt to completion: arm reporting, start
 // the hardened container streaming into it, wait for exit, post the terminal
 // result. A start failure is reported as exit -1 so the Begin/Complete pair
-// closes and the API is not left holding the lease (M0 has no reaper).
+// closes and the API releases the lease immediately.
 func (s *Scheduler) executeJob(ctx context.Context, spec api.JobSpec) {
 	s.active.Store(1)
 	defer s.active.Store(0)
@@ -234,7 +234,7 @@ func (s *Scheduler) complete(spec api.JobSpec, exitCode int, timedOut bool) {
 
 // heartbeatLoop pushes the worker heartbeat every poll interval until ctx is
 // cancelled, independently of the claim loop so job mode and backoff sleeps
-// never stop the liveness signal (API sweep: offline after 30 s).
+// never stop the liveness signal (API sweep: offline after 60 s).
 //
 // A 403 means the machine was revoked and a 401 means its token is no longer
 // accepted. Both are final — the machine is no longer part of the pool — so

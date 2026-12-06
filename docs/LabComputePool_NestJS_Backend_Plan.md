@@ -646,9 +646,8 @@ endpoints clamp the page size.
 
 Operator-facing queries. The worker `select` is an allow-list that excludes
 `tokenHash`, so a raw or hashed token cannot appear in an administrative response
-even if a column is added later. `revokeWorker` also deletes the machine's leases
-in the same transaction. It deliberately leaves the in-flight attempt alone: that
-is the reaper's job in M2.
+even if a column is added later. `revokeWorker` sets the machine to `REVOKED`
+and `OFFLINE`. Its lease expires normally, and the reaper reconciles the attempt.
 
 #### `api/src/admin/dto/admin.dto.ts`
 
@@ -956,8 +955,8 @@ second, and completes when the job is terminal and drained.
 ### 9.6 Administration
 
 `admin.controller` routes call `AdminService`, which applies the state rules and
-delegates to `AdminRepository`. Approval flips `approval_status`; revocation also
-deletes leases in the same transaction. Image creation relies on the unique `name`
+delegates to `AdminRepository`. Approval flips `approval_status`. Revocation
+blocks new worker requests, including lease renewals. Image creation relies on the unique `name`
 constraint, so a duplicate becomes a 409 through the exception filter rather than a
 check-then-insert race.
 

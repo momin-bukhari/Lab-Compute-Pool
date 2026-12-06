@@ -12,23 +12,23 @@ Verified by reading the code, not the plans.
 
 | Component | State | Evidence |
 |---|---|---|
-| Job API (NestJS) | **Complete for the happy path.** 22 of 22 contract endpoints implemented, plus the two student-facing catalog endpoints added in Stage 1. Argon2id + JWT sessions, job submission, `FOR UPDATE SKIP LOCKED` claim, lease renewal, log ingest, SSE, admin approve/revoke, image allow-list. | `api/src/**`, `api/prisma/schema.prisma` (9 models, 4 migrations) |
+| Job API (NestJS) | **Complete through Stage 2.** 22 contract endpoints plus two student-facing catalog endpoints. Supports lease renewal, lease expiry and retry, and worker offline detection. | `api/src/**`, `api/prisma/schema.prisma` (9 models, 5 migrations) |
 | Worker agent (Go) | **Complete M0 skeleton.** Typed client matching all 5 worker endpoints exactly, poll loop with backoff, hardened `docker run` flag set pinned by a test, log streaming/batching, lease heartbeat, timeout kill, mock API. | `worker/internal/**`, `worker/README.md` |
-| Tests | 5 API unit suites and 12 API integration suites. The integration suites require `TEST_DATABASE_URL`. Worker has `runner`, `scheduler`, `api`, `report` and `config` suites. The dashboard has 11 unit tests for the SSE parser. | `api/test/`, `worker/internal/*_test.go`, `dashboard/src/api/sse.test.ts` |
+| Tests | 5 API unit suites and 13 API integration suites. The integration suites require `TEST_DATABASE_URL`. Worker has `runner`, `scheduler`, `api`, `report` and `config` suites. The dashboard has 11 unit tests for the SSE parser. | `api/test/`, `worker/internal/*_test.go`, `dashboard/src/api/sse.test.ts` |
 | **Dashboard** | **Exists as of Stage 1.** React 19 + Vite 6 SPA in `dashboard/`: sign in, submit, job list, job detail with a live log tail and an attempts table. Served by nginx behind Caddy. | `dashboard/src/**` |
 | **Real API ↔ worker** | `worker-live` targets the real API under the `live` profile. The `worker` profile runs the mock API demonstration. | `deploy/compose.local.yml` |
 | Deployment | `compose.local.yml` with the dashboard and Caddy added in Stage 1. No `compose.yml` for the free-tier VM, no `Caddyfile` for it, no CI. | `deploy/` |
 
 ### The gaps that matter for an MVP, in severity order
 
-Stage 0 closed G1–G3. Stage 1 closed G5 and G6. G4 is tracked in Stage 2.
+Stage 0 closed G1–G3. Stage 1 closed G5 and G6. Stage 2 closed G4.
 
 | # | Gap | Consequence |
 |---|---|---|
 | **G1** | **Pepper mismatch in `deploy/compose.local.yml`.** The `api` service got `WORKER_TOKEN_PEPPER=local_development_worker_pepper_replace_in_production` (line 78); the `migrate`/seed service got `local_development_worker_pepper_change_me` (line 132). The pepper is the HMAC key (`api/src/common/security/worker-token.ts:36-38`), so the seeded token hash could never verify → **every worker request against the real API returned 401.** | **Hard blocker.** ✅ **Fixed (S0.1):** all four pepper sources now carry one value — the compose file defines it as a YAML anchor (`x-worker-token-pepper`) that both services reference, `api/prisma/seed.ts` falls back to it, and `api/.env.example` documents it. |
 | **G2** | **Worker log batches are sized wrong.** `worker/internal/report/reporter.go` counts *text* bytes against a 64 KB cap; the API measures the *serialised body* (`api/src/workers/workers.service.ts:200`) and the worker also has no line cap against the API's `ArrayMaxSize(2048)`. | 413 / 400 → the whole batch is dropped. Logs silently vanish. ✅ **Fixed (S0.2):** the batch is sized by what it weighs on the wire — ≤512 lines and a 60 KB serialised body — and an oversized burst is split rather than dropped. |
 | **G3** | **429 and 403 kill the worker.** `api.IsRetryable` treats only network errors and 5xx as retryable; the scheduler exits the process on any other 4xx. A 403 on `claim` is what a *pending, not-yet-approved* worker gets — so the worker dies before it can ever be approved. | Worker crash-loops. 429 is realistic: the global throttle is 300 req/min **per IP**, and lab machines share a campus NAT. ✅ **Fixed (S0.3):** `429` is retryable; a 403 on claim waits for approval (heartbeat kept alive, claim retried every 30 s); a 403 on heartbeat means revoked and ends the run. |
-| **G4** | **No lease reaper.** Nothing sweeps expired leases, so `AttemptStatus.LOST` is never written and `max_attempts=3` is unreachable. A job whose machine dies stays `RUNNING` forever. | The assignment's "retry up to three times" objective is unimplemented. The API's own comments say so (`api/src/admin/admin.service.ts:79`). |
+| **G4** | **No lease reaper.** A job whose machine died stayed `RUNNING` indefinitely. | ✅ **Fixed (S2.1):** the reaper marks expired attempts `LOST` and requeues jobs with attempts remaining (three total by default). |
 | **G5** | **No student-facing image list.** `GET /images` is admin-only (`api/src/admin/admin.controller.ts:99`, class-level `@Roles(ADMIN)`), so a student UI cannot populate an image picker. | The submit form has nothing to show. ✅ **Fixed (S1.2):** `GET /catalog/images` returns the allow-listed images to any authenticated caller, and `GET /catalog/workers` does the same for the machines in the pool. |
 | **G6** | **SSE needs a bearer token, so `EventSource` cannot be used.** The log stream is behind `JwtAuthGuard` (`api/src/jobs/jobs.controller.ts:113`) and `EventSource` cannot set an `Authorization` header. | A naive dashboard implementation silently never receives logs. Needs a `fetch` + `ReadableStream` SSE reader. ✅ **Fixed (S1.4):** `dashboard/src/api/sse.ts` reads the stream with `fetch` and a `ReadableStream`, with a tested frame parser. |
 
@@ -248,26 +248,30 @@ One origin → no CORS in the demo. `deploy/compose.yml` + `Caddyfile` for the f
 
 ### Stage 2 — The product survives failure
 
-**S2.1 — Lease reaper.** New `api/src/workers/lease-reaper.service.ts`, scheduled every 5 s. Requires adding `@nestjs/schedule` and `ScheduleModule.forRoot()` in `api/src/app.module.ts`.
+> **Status — complete.** S2.1–S2.3 are implemented. API build, typecheck and lint passed, along with 68 API unit tests and 113 integration tests against a disposable PostgreSQL database. The integration suite verifies that a second worker claims and finishes a job after the first worker's lease expires. A smoke test verified that the scheduled reaper recovers a job stranded by the previous revocation behavior after the migration restores its lease. The Docker Compose failure demo remains part of Stage 3.
+
+**S2.1 — Lease reaper.** ✅ `api/src/workers/lease-reaper.service.ts` runs every 5 s through `@nestjs/schedule`, enabled by `ScheduleModule.forRoot()` in `api/src/app.module.ts`.
 
 Each sweep, in one transaction per expired lease:
 
-1. Select expired leases: `SELECT ... FROM job_leases WHERE lease_expires_at <= now() FOR UPDATE SKIP LOCKED`.
+1. Select an expired lease and lock it with its job using `FOR UPDATE SKIP LOCKED`.
 2. Mark the attempt `RUNNING → LOST`, `finishedAt = now`, `failureReason = 'lease_expired'`. Required by `job_attempts_finished_at_matches_status_check` (a closed attempt must carry a finish time).
 3. Decide the job's fate from `attempt_count` vs `max_attempts`:
    - **attempts left** → job `RUNNING → QUEUED`, `finishedAt = null`, `startedAt = null`, `failureReason = null`. Required by `jobs_finished_at_matches_status_check` (a non-terminal job must not carry a finish time).
    - **no attempts left** → job `RUNNING → FAILED`, `finishedAt = now`, `failureReason = 'lease_expired_retries_exhausted'`.
 4. Delete the lease row.
-5. Reset the worker: `runtime_status = 'IDLE'`, `is_idle = true` — **only when `approval_status <> 'REVOKED'`**, because `workers_revoked_is_not_idle_check` forbids a revoked worker from looking idle.
+5. Return the worker to `IDLE` when its last-seen timestamp is fresh and its approval status allows it. Stale and revoked workers stay out of the pool.
 6. Write a `STATE` `JobEvent` explaining what happened ("attempt 1 lost: worker lease expired; requeued for attempt 2").
 
 The next claim then picks the job up with `attemptNo = attempt_count + 1` (`api/src/workers/workers.repository.ts`), which is already how the claim query computes it.
 
 **Retry semantics, stated explicitly:** a job is retried **only on machine failure (lease expiry)**. A job that exits non-zero is a legitimate failure and stays terminal — `completeAttempt` already maps `exit_code !== 0` → `FAILED`. This matches the assignment ("retry it up to three times *if the machine fails*") and avoids re-running a script that fails on its own merits.
 
-**S2.2 — Worker offline detection.** In the same sweep (every 15 s is enough): workers whose `last_seen` is older than 60 s → `runtime_status = 'OFFLINE'`, `is_idle = false`. A worker that comes back recovers on its next heartbeat, because `recordHeartbeat` recomputes the runtime status (`api/src/workers/workers.repository.ts`).
+Revocation blocks new worker requests and preserves the lease until expiry. A data migration restores expired leases for attempts stranded by older versions that deleted a lease on revocation.
 
-**S2.3 — Make the reaper testable.** The sweep must be callable directly from a test rather than waiting on a timer — expose `sweep()` as a public method and let the integration test call it directly.
+**S2.2 — Worker offline detection.** ✅ The same sweep marks workers `OFFLINE` with `is_idle = false` when `last_seen` is older than 60 s. A subsequent heartbeat restores availability from the reported activity and any lease the worker still holds.
+
+**S2.3 — Make the reaper testable.** ✅ `sweep()` is public. PostgreSQL integration tests call it directly to cover requeue, retry exhaustion, cancelled jobs, nonzero exits, revoked workers and heartbeat recovery.
 
 ### Stage 3 — Prove it
 
@@ -275,9 +279,9 @@ The next claim then picks the job up with `attemptNo = attempt_count + 1` (`api/
 
 | Test | File | Asserts |
 |---|---|---|
-| Reaper requeues | `api/test/workers/lease-reaper.integration.spec.ts` | expired lease → attempt `LOST`, job `QUEUED`, `attempt_count` 1, lease deleted, worker `IDLE` |
-| Reaper exhausts retries | same file | three expiries → job `FAILED`, `failure_reason = 'lease_expired_retries_exhausted'` |
-| Reaper respects terminal jobs | same file | a `CANCELLED` job is not requeued |
+| ✅ Reaper requeues | `api/test/workers/lease-reaper.integration.spec.ts` | expired lease → attempt `LOST`, job `QUEUED`, `attempt_count` 1, lease deleted, worker `IDLE` |
+| ✅ Reaper exhausts retries | same file | three expiries → job `FAILED`, `failure_reason = 'lease_expired_retries_exhausted'` |
+| ✅ Reaper respects terminal jobs | same file | a `CANCELLED` job remains terminal |
 | Batch splitting | `worker/internal/report/reporter_test.go` | a 200 KB / 5000-line burst is delivered as multiple valid batches, none over the API's limits |
 | Retry classification | `worker/internal/api/client_test.go` | `IsRetryable(429) == true`, `IsRetryable(403) == false`, `IsRetryable(401) == false` |
 | SSE parsing | `dashboard/src/api/sse.test.ts` | frames split on `\n\n`, multi-line `data:` handled, `job-finished` detected |
@@ -327,8 +331,8 @@ curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/jobs/<job_id
 
 ```bash
 # 1. Submit a long job:  sh -c 'sleep 300'
-# 2. While it is RUNNING, kill the machine:
-docker compose -f deploy/compose.local.yml stop worker-live
+# 2. While it is RUNNING, kill the worker container to simulate an abrupt failure:
+docker compose -f deploy/compose.local.yml --profile live kill worker-live
 # 3. Wait ~20 s (lease TTL 15 s + reaper interval 5 s).
 #    The dashboard shows the job fall back to QUEUED, attempt 1 marked LOST.
 # 4. Bring the machine back:

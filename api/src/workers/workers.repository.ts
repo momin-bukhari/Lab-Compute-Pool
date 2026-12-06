@@ -298,9 +298,8 @@ export class WorkersRepository {
    *
    * The runtime status is derived, never taken from the client verbatim:
    *
-   *   - `RUNNING` is owned by the claim transaction and is preserved here. A
-   *     heartbeat must never downgrade a machine this API has leased a job to,
-   *     because that would make it claimable again mid-job.
+   *   - a machine holding a lease remains `RUNNING`, including when it was
+   *     marked offline before its lease expired.
    *   - `active_jobs > 0` means the machine is occupied, so it is `RUNNING`.
    *   - no active jobs and `is_idle` true means `IDLE`.
    *   - no active jobs and `is_idle` false means `BUSY`. This is the important
@@ -329,9 +328,9 @@ export class WorkersRepository {
     const agentVersion = input.agentVersion ?? null;
 
     return this.prisma.$transaction(async (tx) => {
-      // One statement decides the new runtime status from the current row, so
-      // there is no read-then-write race. RUNNING is preserved: only the claim
-      // and completion paths may take a machine out of, or return it to, the pool.
+      // Serialize with claim before reading leases so the status statement sees
+      // any lease that a concurrent claim just committed.
+      await tx.$queryRaw`SELECT id FROM workers WHERE id = ${input.workerId}::uuid FOR UPDATE`;
       //
       // The CASE expression is cast to the enum type. PostgreSQL types its result
       // as `text`, and assigning text to a `WorkerRuntimeStatus` column is a type
@@ -342,7 +341,7 @@ export class WorkersRepository {
                is_idle = ${input.isIdle},
                runtime_status = (
                  CASE
-                   WHEN runtime_status = 'RUNNING' THEN 'RUNNING'
+                   WHEN EXISTS (SELECT 1 FROM job_leases WHERE worker_id = workers.id) THEN 'RUNNING'
                    WHEN ${input.activeJobs} > 0 THEN 'RUNNING'
                    WHEN ${input.isIdle} THEN 'IDLE'
                    ELSE 'BUSY'
@@ -522,8 +521,8 @@ export class WorkersRepository {
    *      affects a different count, the transaction throws and rolls back, so a
    *      partially applied completion can never be committed.
    *
-   * Duplicate handling: if the lease is already gone but the attempt exists, is
-   * terminal, and belongs to this worker, the original report already applied the
+   * Duplicate handling: if the lease is already gone but the attempt exists, was
+   * completed, and belongs to this worker, the original report already applied the
    * transition. That is a `duplicate`, which the endpoint answers 200. It does
    * **not** touch the worker row: by the time a retry arrives the machine may
    * already be running a different job, and clearing it would make a busy machine
@@ -540,8 +539,6 @@ export class WorkersRepository {
     failureReason: string | null;
   }): Promise<CompletionOutcome> {
     return this.prisma.$transaction(async (tx) => {
-      const now = new Date();
-
       // Lock the lease and the job together. `FOR UPDATE OF l, j` blocks a
       // concurrent completion of the same job until this transaction finishes,
       // which is what makes the row-count checks below meaningful.
@@ -561,6 +558,7 @@ export class WorkersRepository {
       `;
 
       const lease = locked[0];
+      const now = new Date();
 
       if (!lease) {
         // No live lease. Distinguish a genuine retry of an already-finished
@@ -569,6 +567,10 @@ export class WorkersRepository {
           where: { jobId_attemptNo: { jobId: input.jobId, attemptNo: input.attemptNo } },
           select: { workerId: true, status: true },
         });
+
+        if (attempt?.workerId === input.workerId && attempt.status === AttemptStatus.LOST) {
+          return { kind: 'lease-expired' };
+        }
 
         if (
           attempt &&

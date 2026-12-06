@@ -4,6 +4,7 @@ import { WorkerAuthGuard } from '../common/guards/worker-auth.guard';
 import { WorkersController } from './workers.controller';
 import { WorkersService } from './workers.service';
 import { WorkersRepository } from './workers.repository';
+import { LeaseReaperService } from './lease-reaper.service';
 
 /**
  * The worker-facing plane: claim, heartbeat, log ingest and completion.
@@ -14,7 +15,13 @@ import { WorkersRepository } from './workers.repository';
  */
 @Module({
   controllers: [WorkersController],
-  providers: [WorkersService, WorkersRepository, WorkerAuthGuard, ApprovedWorkerAuthGuard],
+  providers: [
+    WorkersService,
+    WorkersRepository,
+    LeaseReaperService,
+    WorkerAuthGuard,
+    ApprovedWorkerAuthGuard,
+  ],
   exports: [WorkersService, WorkersRepository],
 })
 export class WorkersModule {}

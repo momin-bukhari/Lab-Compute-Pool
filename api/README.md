@@ -320,8 +320,8 @@ stateDiagram-v2
     note right of LOST
         LOST means the worker vanished, not
         that the program failed. Only LOST is
-        eligible for a retry. The reaper that
-        marks it is deferred to M2.
+        eligible for a retry. The lease reaper
+        runs every five seconds.
     end note
 ```
 
@@ -632,16 +632,14 @@ sequenceDiagram
     A->>AC: POST /workers/:id/revoke
     AC->>AS: revokeWorker
     AS->>AR: revokeWorker
-    AR->>DB: BEGIN, UPDATE workers SET REVOKED and OFFLINE, DELETE leases of this worker, COMMIT
+    AR->>DB: UPDATE workers SET REVOKED and OFFLINE
     AC-->>A: 204
     W->>AC: POST /workers/:id/heartbeat
     AC-->>W: 403 WORKER_NOT_APPROVED
 ```
 
-Revoking a worker deletes its leases in the same transaction, so it stops being
-the authoritative holder of a running attempt immediately. The attempt and job
-rows are deliberately left alone: reconciling an in-flight attempt belongs to the
-lease reaper, and recording an outcome that never happened would be a lie.
+Revoking a worker blocks new requests from it. The lease reaper reconciles
+any in-flight attempt once its lease expires.
 
 ### Following a log stream
 
@@ -904,8 +902,5 @@ api/
 - A running job cannot be cancelled. Cancellation of running work needs a
   cancellation command delivered through the worker heartbeat, which lands in M3.
   The API returns `409` rather than pretending a container stopped.
-- The lease reaper, retry-on-lease-lapse, fair-share admission, digest-pinned
-  enforcement, and the 30-day log purge are deferred to later milestones; the
-  schema and the centralised claim logic are already structured for them. The
-  corresponding states (`LOST`, the `RUNNING` to `QUEUED` requeue) exist in the
-  enums but are not yet reachable.
+- Fair-share admission, digest-pinned enforcement, and the 30-day log purge
+  are deferred to later milestones.

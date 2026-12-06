@@ -48,6 +48,9 @@ module.exports = {
     {
       ...common,
       displayName: 'integration',
+      // Jest 29 needs the ESM-only scheduler compiled to CommonJS in its runtime.
+      transform: { '^.+\\.[jt]s$': ['ts-jest', { tsconfig: { allowJs: true } }] },
+      transformIgnorePatterns: ['/node_modules/(?!@nestjs/schedule/)'],
       testMatch: ['<rootDir>/test/**/*.integration.spec.ts'],
       setupFiles: ['<rootDir>/test/setup/integration-env.ts'],
     },

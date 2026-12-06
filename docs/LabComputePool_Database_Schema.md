@@ -489,11 +489,10 @@ stateDiagram-v2
 
 ### Lease lifecycle
 
-A lease exists only while an attempt runs. It is created by the claim, extended by
-each successful renewal (every ~5 s), and deleted by completion or by the
-administrator revoking the machine. An expired lease is evidence that the machine
-stopped reporting; the reaper that turns it into a `LOST` attempt and a retry is
-deferred to M2.
+A lease is created by the claim, extended by each successful renewal (every ~5 s),
+and deleted by completion or by the reaper. Revocation blocks further renewals.
+On expiry, the reaper marks the attempt `LOST`, then requeues the job if it has
+attempts remaining or fails it if it has exhausted them.
 
 ## Deferred schema work
 

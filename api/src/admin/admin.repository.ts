@@ -81,37 +81,21 @@ export class AdminRepository {
    * Revokes a worker.
    *
    * Sets the revocation timestamp and forces the runtime state to a non-idle value,
-   * which the `workers_revoked_is_not_idle_check` constraint also enforces. Any
-   * lease the machine holds is removed in the same transaction so it stops being
-   * the authoritative holder of a running attempt immediately.
-   *
-   * The attempt and job rows are intentionally left alone here. Reconciling an
-   * in-flight attempt is the lease reaper's job (deferred to M2), and pretending
-   * the job succeeded or failed at revocation time would record an outcome that
-   * never happened.
+   * which the `workers_revoked_is_not_idle_check` constraint also enforces.
+   * The worker can no longer renew its lease, which the reaper needs to
+   * reconcile the attempt once the lease expires.
    */
   async revokeWorker(workerId: string): Promise<boolean> {
-    return this.prisma.$transaction(async (tx) => {
-      const now = new Date();
-
-      const updated = await tx.worker.updateMany({
-        where: { id: workerId, approvalStatus: { not: 'REVOKED' } },
-        data: {
-          approvalStatus: 'REVOKED',
-          runtimeStatus: 'OFFLINE',
-          isIdle: false,
-          revokedAt: now,
-        },
-      });
-
-      if (updated.count !== 1) {
-        return false;
-      }
-
-      await tx.jobLease.deleteMany({ where: { workerId } });
-
-      return true;
+    const updated = await this.prisma.worker.updateMany({
+      where: { id: workerId, approvalStatus: { not: 'REVOKED' } },
+      data: {
+        approvalStatus: 'REVOKED',
+        runtimeStatus: 'OFFLINE',
+        isIdle: false,
+        revokedAt: new Date(),
+      },
     });
+    return updated.count === 1;
   }
 
   async listImages(options: {

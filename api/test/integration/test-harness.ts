@@ -1,10 +1,12 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { NestExpressApplication } from '@nestjs/platform-express';
+import { SchedulerRegistry } from '@nestjs/schedule';
 import { PrismaClient } from '@prisma/client';
 import { AppModule } from '../../src/app.module';
 import { AllExceptionsFilter } from '../../src/common/filters/all-exceptions.filter';
 import { PrismaService } from '../../src/database/prisma.service';
+import { LEASE_REAPER_INTERVAL } from '../../src/workers/lease-reaper.service';
 
 /**
  * Test harness for the PostgreSQL integration suites.
@@ -55,6 +57,9 @@ export async function createHarness(): Promise<Harness> {
   );
   app.useGlobalFilters(new AllExceptionsFilter(true));
   await app.init();
+  // Expired leases are fixtures in several suites. Sweep explicitly so a timer
+  // cannot alter them between setup and the assertions.
+  app.get(SchedulerRegistry).deleteInterval(LEASE_REAPER_INTERVAL);
 
   const prisma = app.get(PrismaService);
   return { app, prisma };
