@@ -11,9 +11,7 @@
  * Idempotency rules:
  *   - Rows are matched on their natural key (user email, worker id, image name).
  *   - `upsert` is used where the row should exist in a known state.
- *   - Passwords are only hashed when the account is first created or when the
- *     configured password no longer verifies, so re-running the seed does not
- *     rewrite every password hash and invalidate nothing.
+ *   - Passwords are only hashed when the account is first created.
  *   - A worker that was revoked by an operator is left revoked. Re-running a seed
  *     must never silently re-approve a machine that was deliberately disabled.
  *
@@ -21,7 +19,7 @@
  * `ALLOW_SEED_IN_PRODUCTION=true` is set, so it cannot be used to plant a known
  * development account on a real deployment.
  */
-import { ImageStatus, PrismaClient, UserRole } from '@prisma/client';
+import { ImageStatus, Prisma, PrismaClient, UserRole } from '@prisma/client';
 import { hash } from '@node-rs/argon2';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -102,11 +100,13 @@ const ARGON2_OPTIONS = {
   parallelism: 1,
 } as const;
 
+class SeedConfigurationError extends Error {}
+
 async function main(): Promise<void> {
   const isProduction = process.env.NODE_ENV === 'production';
 
   if (isProduction && process.env.ALLOW_SEED_IN_PRODUCTION !== 'true') {
-    throw new Error(
+    throw new SeedConfigurationError(
       'Refusing to seed a production database. Set ALLOW_SEED_IN_PRODUCTION=true to override.',
     );
   }
@@ -133,10 +133,12 @@ async function main(): Promise<void> {
   // The API parses the worker id out of every worker route with
   // ParseUUIDPipe({ version: '4' }), so only a version 4 UUID is usable. The
   // check here is the same rule, and it is case-insensitive like the API's.
-  if (
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(workerId)
-  ) {
-    throw new Error(`DEV_WORKER_ID must be a UUID v4, received: ${workerId}`);
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(workerId)) {
+    throw new SeedConfigurationError('DEV_WORKER_ID must be a UUID v4.');
+  }
+
+  if (adminEmail === studentEmail) {
+    throw new SeedConfigurationError('SEED_ADMIN_EMAIL and SEED_STUDENT_EMAIL must be distinct.');
   }
 
   // -------------------------------------------------------------------------
@@ -179,7 +181,7 @@ async function main(): Promise<void> {
         isIdle: true,
       },
     });
-    console.log(`  created worker ${workerHostname} (${workerId}) as APPROVED`);
+    console.log(`  created worker ${workerId} as APPROVED`);
   } else {
     // Refresh the token hash so a rotated DEV_WORKER_TOKEN or pepper takes effect,
     // but never change the approval status: an operator's revocation must survive
@@ -194,8 +196,7 @@ async function main(): Promise<void> {
       },
     });
     console.log(
-      `  refreshed worker ${workerHostname} (${workerId}); ` +
-        `approval status left as ${existingWorker.approvalStatus}`,
+      `  refreshed worker ${workerId}; approval status left as ${existingWorker.approvalStatus}`,
     );
   }
 
@@ -242,10 +243,7 @@ async function main(): Promise<void> {
       `  student: ${student.email} (${student.id})`,
       `  worker:  ${workerId}`,
       '',
-      'To connect the existing Go worker, run it with:',
-      `  WORKER_ID=${workerId}`,
-      `  WORKER_TOKEN=${workerToken}`,
-      '  API_URL=http://localhost:3000',
+      'Connect the Go worker using the configured worker credentials and API URL.',
       '',
     ].join('\n'),
   );
@@ -289,13 +287,25 @@ function assertProductionCredentialsProvided(): void {
     // Compare only the credential-like values that have a published default. An
     // email address is not a secret, but seeding production with the development
     // mailbox is still almost certainly a mistake, so it is checked too.
-    if (value.trim() === developmentDefault) {
+    const configuredValue = value.trim();
+    const checkedValue = name.endsWith('_EMAIL') ? normalise(value) : configuredValue;
+    if (
+      checkedValue === developmentDefault ||
+      (name.endsWith('_PASSWORD') &&
+        (checkedValue === DEFAULTS.adminPassword || checkedValue === DEFAULTS.studentPassword))
+    ) {
       problems.push(`${name} is still the development default`);
+    } else if (name === 'WORKER_TOKEN_PEPPER') {
+      if (configuredValue.length < 16) {
+        problems.push(`${name} must be at least 16 characters long`);
+      } else if (configuredValue.includes('change_me')) {
+        problems.push(`${name} is still a development placeholder`);
+      }
     }
   }
 
   if (problems.length > 0) {
-    throw new Error(
+    throw new SeedConfigurationError(
       `Refusing to seed a production database with development fallback credentials:\n  - ${problems.join(
         '\n  - ',
       )}`,
@@ -304,13 +314,8 @@ function assertProductionCredentialsProvided(): void {
 }
 
 /**
- * Creates a user when missing, otherwise refreshes the profile and, if needed, the
- * password.
- *
- * The password is only re-hashed when the configured plaintext no longer verifies
- * against the stored hash. That keeps repeated seeding cheap and avoids needless
- * hash churn, while still letting an operator change the seed password and have it
- * take effect.
+ * Creates a user when missing. For an existing user, refreshes the profile and
+ * preserves the stored password and enabled status.
  */
 async function upsertUser(input: {
   email: string;
@@ -354,10 +359,18 @@ function normalise(email: string): string {
 }
 
 main()
+  .finally(() => prisma.$disconnect())
   .catch((error: unknown) => {
-    console.error('Seed failed:', error instanceof Error ? error.message : error);
+    if (error instanceof SeedConfigurationError) {
+      console.error('Seed failed:', error.message);
+    } else if (error instanceof Prisma.PrismaClientKnownRequestError) {
+      console.error(`Seed failed with Prisma error ${error.code}.`);
+    } else if (error instanceof Prisma.PrismaClientInitializationError) {
+      console.error(
+        `Seed could not initialize the database (${error.errorCode ?? 'unknown error'}).`,
+      );
+    } else {
+      console.error('Seed failed while preparing or writing the seed data.');
+    }
     process.exitCode = 1;
-  })
-  .finally(() => {
-    void prisma.$disconnect();
   });

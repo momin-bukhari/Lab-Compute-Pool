@@ -13,8 +13,9 @@ import type { ApiErrorDetail } from './types';
  *     looking authenticated in the UI.
  */
 
-/** Every API path is mounted under this prefix, which the proxy strips. */
-export const API_BASE = '/api';
+/** Use the hosted API origin when configured, or the local proxy by default. */
+const configuredBase = import.meta.env.VITE_API_BASE_URL?.trim();
+export const API_BASE = configuredBase?.replace(/\/+$/, '') || '/api';
 
 /** Key under which the access token is kept in `localStorage`. */
 export const TOKEN_STORAGE_KEY = 'labpool.access_token';

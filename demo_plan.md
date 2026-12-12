@@ -10,13 +10,13 @@ Pick any **Open** row whose dependencies are Done. Replace the role with your na
 
 | ID | Deliverable | Suggested owner | Depends on | Status | Evidence / handoff |
 |---|---|---|---|---|---|
-| [M01](#m01) | Browser configuration and Vercel routing | Frontend | — | Open | — |
-| [M02](#m02) | Production seed and bootstrap image | Backend | — | Open | — |
+| [M01](#m01) | Browser configuration and Vercel routing | Codex | — | Done | Both builds and 14 dashboard tests passed. Chrome verified local sign-in, the `/api` catalog request, and a signed-in job detail refresh. M07 sets `VITE_API_BASE_URL`. |
+| [M02](#m02) | Production seed and bootstrap image | Codex | — | In progress | API build, 68 unit tests and 113 integration tests passed. Host PostgreSQL 16 passed migration status and repeat-seed checks, including credential-free output. Backend owner to verify the build-stage image and container commands on a Docker-enabled host because the local Docker socket denied access. |
 | [M03](#m03) | Presentation PC and local fallback | Worker | — | Open | — |
 | [M04](#m04) | Free projects, stable origins and access | Deployment | — | Open | — |
-| [M05](#m05) | Migrated and seeded demo database | Database | M02, M04 | Open | — |
-| [M06](#m06) | Render API with working database and auth | Backend | [M05](#m05) | Open | — |
-| [M07](#m07) | Public student submission from Vercel | Frontend | M01, M06 | Open | — |
+| [M05](#m05) | Migrated and seeded demo database | Codex | M02, M04 | Done | Five migrations applied and Prisma status is current. After the owner confirmed the Data API was disabled, the host Prisma and seed commands verified the enabled admin and student, allowlisted `alpine:3`, and approved `demo-pc` (`ed36d659-6662-4f42-b09e-b20415ed271a`, 4 cores, 16,384 MiB). Handoff credentials are in the private `api/.env.demo-seed` file. |
+| [M06](#m06) | Render API with working database and auth | Codex | [M05](#m05) | Done | `https://lab-compute-pool.onrender.com` passed liveness and database readiness. Student login, `/auth/me` and `/catalog/images` returned 200, and the catalog included `alpine:3`. The Render deployment revision is pending confirmation from the service dashboard. |
+| [M07](#m07) | Public student submission from Vercel | Frontend | M01, M06 | In progress | `https://lab-compute-pool.vercel.app` serves the dashboard, but the deployed bundle sends login to `/api/auth/login` and direct `/login` returns 404. Deploy the M01 revision with `VITE_API_BASE_URL` set in Vercel Production. The Render preflight did not allow the Vercel origin. The Render owner needs to set `CORS_ORIGIN` to the production Vercel origin. |
 | [M08](#m08) | Public worker connectivity on the PC | Worker | M03, M06 | Open | — |
 | [M09](#m09) | Public Docker job and live logs | Integration | M07, M08 | Open | — |
 | [M10](#m10) | Public worker-loss recovery | Integration | [M09](#m09) | Open | — |
@@ -140,6 +140,11 @@ SELECT email, role FROM users ORDER BY email;
 SELECT id, hostname, approval_status, cpu_total, mem_total FROM workers;
 SELECT name, status FROM images WHERE name = 'alpine:3';
 ```
+
+- [x] Apply the five checked-in Prisma migrations to Supabase and verify migration status.
+- [x] Prepare the owner-only `api/.env.demo-seed` file with fresh demo credentials.
+- [x] Confirm the Supabase Data API is disabled. The project owner confirmed the Dashboard toggle is off.
+- [x] Run the production seed and verify the demo users, worker capacity and allowlisted image.
 
 **Pass:** schema is current; the demo student and admin have their intended roles; the worker is approved and can accommodate 0.5 vCPU and 256 MiB; Alpine is allowlisted.
 
