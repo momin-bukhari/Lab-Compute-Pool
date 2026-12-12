@@ -8,14 +8,14 @@ import { EmptyState } from '../components/EmptyState';
  */
 export function NotFoundPage() {
   return (
-    <div className="px-6 py-6">
+    <div className="px-4 py-6 sm:px-6">
       <EmptyState
         title="Page not found."
         description="This address does not match any page in the pool console."
         action={
           <Link
             to="/jobs"
-            className="inline-flex h-8 items-center rounded-chip border border-hairline-strong px-3 text-sm text-ink"
+            className="ui-button ui-button-secondary"
           >
             Back to my jobs
           </Link>

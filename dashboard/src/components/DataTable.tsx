@@ -24,6 +24,8 @@ export interface Column<T> {
 }
 
 interface DataTableProps<T> {
+  /** Accessible label for the scrollable table. */
+  label: string;
   columns: Column<T>[];
   rows: T[];
   /** Produces the React key for a row. */
@@ -32,15 +34,15 @@ interface DataTableProps<T> {
   empty?: ReactNode;
 }
 
-export function DataTable<T>({ columns, rows, rowKey, empty }: DataTableProps<T>) {
+export function DataTable<T>({ label, columns, rows, rowKey, empty }: DataTableProps<T>) {
   if (rows.length === 0 && empty) {
     return <>{empty}</>;
   }
 
   return (
-    <div className="w-full overflow-x-auto">
-      <table className="w-full border-collapse text-sm">
-        <thead>
+    <div role="region" aria-label={label} tabIndex={0} className="w-full overflow-x-auto">
+      <table className="w-full border-collapse bg-panel text-sm">
+        <thead className="bg-canvas">
           <tr className="border-b border-hairline-strong">
             {columns.map((column) => (
               <th
@@ -61,7 +63,7 @@ export function DataTable<T>({ columns, rows, rowKey, empty }: DataTableProps<T>
           {rows.map((row) => (
             <tr
               key={rowKey(row)}
-              className="h-9 border-b border-hairline last:border-b-0 hover:bg-accent-tint/40"
+              className="h-10 border-b border-hairline last:border-b-0 focus-within:bg-canvas hover:bg-canvas"
             >
               {columns.map((column) => (
                 <td key={column.key} className={cx('px-3 py-2 align-middle', column.className)}>

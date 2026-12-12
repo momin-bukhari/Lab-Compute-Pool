@@ -6,7 +6,7 @@ import { useAuth } from '../state/auth';
 /**
  * The sign-in page.
  *
- * A narrow column on the canvas, with the product name and nothing else. The
+ * A centered sign-in form with the product name and account guidance. The
  * page states plainly which accounts are issued and who the lab machines
  * belong to, because a student signing in for the first time has no idea
  * whether the pool is theirs to use.
@@ -65,7 +65,7 @@ export function LoginPage() {
       } else if (caught instanceof ApiError) {
         setError(caught.message);
       } else {
-        setError('The pool did not respond. Retry in 4s.');
+        setError('Could not sign in. Try again.');
       }
     } finally {
       setSubmitting(false);
@@ -73,10 +73,11 @@ export function LoginPage() {
   };
 
   return (
-    <div className="flex min-h-screen items-start justify-start bg-canvas px-6 pt-[12vh]">
+    <main className="grid min-h-dvh place-items-center bg-canvas px-6 py-8">
       <div className="w-full max-w-[380px]">
-        <h1 className="text-2xl font-semibold tracking-tight text-ink">Lab Compute Pool</h1>
-        <p className="mt-1 text-sm text-ink-muted">SE-315 · shared batch compute for teaching labs</p>
+        <h1 className="text-center text-2xl font-semibold tracking-tight text-ink">
+          Lab Compute Pool
+        </h1>
 
         <form onSubmit={handleSubmit} className="mt-8 flex flex-col gap-4">
           <div className="flex flex-col gap-1">
@@ -91,7 +92,7 @@ export function LoginPage() {
               required
               value={email}
               onChange={(event) => setEmail(event.target.value)}
-              className="h-8 rounded-chip border border-hairline-strong bg-panel px-2 text-sm text-ink"
+              className="ui-field min-h-10"
             />
           </div>
 
@@ -107,18 +108,18 @@ export function LoginPage() {
               required
               value={password}
               onChange={(event) => setPassword(event.target.value)}
-              className="h-8 rounded-chip border border-hairline-strong bg-panel px-2 text-sm text-ink"
+              className="ui-field min-h-10"
             />
           </div>
 
           {error ? (
-            <p role="alert" className="text-sm text-failure">
+            <p role="alert" className="border-l-2 border-failure bg-failure-tint px-3 py-2 text-sm text-failure">
               {error}
             </p>
           ) : null}
 
           {retryIn !== null ? (
-            <p role="alert" className="text-sm text-pending">
+            <p role="status" className="border-l-2 border-pending bg-pending-tint px-3 py-2 text-sm text-pending">
               Too many attempts. Try again in {retryIn}s.
             </p>
           ) : null}
@@ -126,7 +127,7 @@ export function LoginPage() {
           <button
             type="submit"
             disabled={submitting || retryIn !== null}
-            className="h-8 w-fit rounded-chip bg-accent px-4 text-sm font-medium text-white disabled:cursor-not-allowed disabled:bg-hairline-strong"
+            className="ui-button ui-button-primary min-h-10 w-full"
           >
             {submitting ? 'Signing in…' : 'Sign in'}
           </button>
@@ -135,16 +136,16 @@ export function LoginPage() {
             type="button"
             disabled
             title="Not enabled in this deployment"
-            className="self-start text-xs text-ink-faint underline decoration-hairline-strong"
+            className="self-center text-xs text-ink-faint underline decoration-hairline-strong"
           >
             Sign in with department SSO
           </button>
         </form>
 
-        <p className="mt-8 text-xs text-ink-faint">
+        <p className="mt-6 border-t border-hairline pt-4 text-center text-xs text-ink-faint">
           Accounts are issued by the department. Lab machines are not individually accessible.
         </p>
       </div>
-    </div>
+    </main>
   );
 }

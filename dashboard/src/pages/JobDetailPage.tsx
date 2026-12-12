@@ -46,27 +46,39 @@ function JobDetail({ id }: { id: string }) {
   const now = useNow();
 
   if (job.isPending) {
-    return <p className="px-6 py-6 text-sm text-ink-faint">Loading job.</p>;
+    return <p className="px-4 py-6 text-sm text-ink-faint sm:px-6">Loading job.</p>;
   }
 
   if (job.isError) {
     const notFound = job.error instanceof ApiError && job.error.status === 404;
     return (
-      <div className="px-6 py-6">
+      <div className="px-4 py-6 sm:px-6">
         <EmptyState
-          title={notFound ? 'Job not found.' : 'The pool did not respond. Retry in 4s.'}
+          title={notFound ? 'Job not found.' : 'Could not load this job.'}
           description={
             notFound
               ? 'It may belong to another student, or it was deleted 30 days ago.'
               : undefined
           }
           action={
-            <Link
-              to="/jobs"
-              className="inline-flex h-8 items-center rounded-chip border border-hairline-strong px-3 text-sm text-ink"
-            >
-              Back to my jobs
-            </Link>
+            <div className="flex flex-wrap gap-2">
+              {!notFound ? (
+                <button
+                  type="button"
+                  disabled={job.isFetching}
+                  onClick={() => void job.refetch()}
+                  className="ui-button ui-button-primary"
+                >
+                  {job.isFetching ? 'Retrying…' : 'Try again'}
+                </button>
+              ) : null}
+              <Link
+                to="/jobs"
+                className="ui-button ui-button-secondary"
+              >
+                Back to my jobs
+              </Link>
+            </div>
           }
         />
       </div>
@@ -148,22 +160,30 @@ function JobDetail({ id }: { id: string }) {
   ];
 
   return (
-    <div className="px-6 py-6">
+    <div className="px-4 py-6 sm:px-6">
       {/* Header ---------------------------------------------------------- */}
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <span className="font-mono text-base text-ink">{detail.job_id}</span>
-          <span className="font-mono text-sm text-ink-muted">{detail.image}</span>
-          <StatusChip label={chip.label} tone={chip.tone} />
-          <span className="font-mono text-sm tabular-nums text-ink-muted">
-            Attempt {detail.attempt_count} of {detail.max_attempts}
-          </span>
-          <span className="font-mono text-sm tabular-nums text-ink-muted">
-            {formatElapsed(detail.submitted_at, detail.finished_at, now)}
-          </span>
+      <Link to="/jobs" className="inline-block text-sm text-ink-muted underline decoration-hairline-strong underline-offset-3 hover:text-ink hover:decoration-current">
+        My jobs
+      </Link>
+      <header className="mt-3 flex flex-wrap items-end justify-between gap-x-6 gap-y-3 border-b border-hairline pb-4">
+        <div className="min-w-0">
+          <h1 className="font-mono text-xl font-medium wrap-anywhere text-ink">
+            <span className="sr-only">Job </span>
+            {detail.job_id}
+          </h1>
+          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
+            <StatusChip label={chip.label} tone={chip.tone} />
+            <span className="font-mono text-sm wrap-anywhere text-ink-muted">{detail.image}</span>
+            <span className="text-sm text-ink-muted">
+              Attempt {detail.attempt_count} of {detail.max_attempts}
+            </span>
+            <span className="text-sm text-ink-muted">
+              Elapsed <span className="font-mono">{formatElapsed(detail.submitted_at, detail.finished_at, now)}</span>
+            </span>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {isQueued ? (
             <button
               type="button"
@@ -178,7 +198,7 @@ function JobDetail({ id }: { id: string }) {
                     );
                   });
               }}
-              className="h-8 rounded-chip border border-hairline-strong px-3 text-sm text-ink disabled:text-ink-faint"
+              className="ui-button ui-button-secondary"
             >
               {cancel.isPending ? 'Cancelling…' : 'Cancel job'}
             </button>
@@ -189,11 +209,12 @@ function JobDetail({ id }: { id: string }) {
               <button
                 type="button"
                 disabled
-                className="h-8 cursor-not-allowed rounded-chip border border-hairline-strong px-3 text-sm text-ink-faint"
+                aria-describedby="cancel-note"
+                className="ui-button ui-button-secondary"
               >
                 Cancel job
               </button>
-              <span className="text-xs text-ink-faint">
+              <span id="cancel-note" className="text-xs text-ink-faint">
                 Running jobs cannot be cancelled in this version.
               </span>
             </>
@@ -214,8 +235,8 @@ function JobDetail({ id }: { id: string }) {
         </div>
 
         <div className="lg:col-span-1 lg:border-l lg:border-hairline lg:pl-6">
-          <h2 className="mb-2 text-xs font-semibold uppercase tracking-[0.08em] text-ink-faint">
-            Run
+          <h2 className="mb-2 text-sm font-semibold text-ink">
+            Run details
           </h2>
           <dl className="flex flex-col">
             <MetaRow label="Status">
@@ -228,7 +249,7 @@ function JobDetail({ id }: { id: string }) {
               <span className="font-mono text-sm text-ink">{shortDigest(detail.image_digest)}</span>
             </MetaRow>
             <MetaRow label="Command">
-              <span className="font-mono text-sm break-words text-ink">
+              <span className="font-mono text-sm text-ink">
                 {formatCommand(detail.command)}
               </span>
             </MetaRow>
@@ -259,11 +280,12 @@ function JobDetail({ id }: { id: string }) {
 
       {/* Attempts -------------------------------------------------------- */}
       <section className="mt-8">
-        <h2 className="mb-2 text-xs font-semibold uppercase tracking-[0.08em] text-ink-faint">
+        <h2 className="mb-2 text-sm font-semibold text-ink">
           Attempts
         </h2>
         <div className="border-t border-hairline">
           <DataTable
+            label="Attempts"
             columns={attemptColumns}
             rows={detail.attempts}
             rowKey={(attempt) => String(attempt.attempt_no)}
@@ -280,7 +302,7 @@ function MetaRow({ label, children }: { label: string; children: React.ReactNode
   return (
     <div className="grid grid-cols-[104px_1fr] items-start gap-3 border-b border-hairline py-2 last:border-b-0">
       <dt className="text-xs text-ink-faint">{label}</dt>
-      <dd className="min-w-0">{children}</dd>
+      <dd className="min-w-0 wrap-anywhere">{children}</dd>
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router';
+import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from 'react-router';
 import { Layout } from './components/Layout';
 import { JobDetailPage } from './pages/JobDetailPage';
 import { JobsPage } from './pages/JobsPage';
@@ -64,6 +64,7 @@ export function App() {
  */
 function RequireSession() {
   const { status } = useAuth();
+  const { pathname, search, hash } = useLocation();
 
   if (status === 'loading') {
     return (
@@ -74,7 +75,7 @@ function RequireSession() {
   }
 
   if (status === 'anonymous') {
-    return <Navigate to="/login" replace />;
+    return <Navigate to="/login" replace state={{ from: pathname + search + hash }} />;
   }
 
   return <Outlet />;

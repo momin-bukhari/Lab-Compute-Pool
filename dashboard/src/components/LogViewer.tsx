@@ -94,22 +94,29 @@ export function LogViewer({ events, state }: LogViewerProps) {
   const showControl = !following || paused;
 
   return (
-    <section className="flex flex-col border border-hairline bg-panel">
-      <header className="flex h-9 shrink-0 items-center justify-between border-b border-hairline px-3">
-        <div className="flex items-center gap-2">
-          <span className={cx('h-1.5 w-1.5 rounded-full', dotClass(state))} aria-hidden="true" />
-          <span className={cx('text-xs font-medium', labelClass(state))}>{stateLabel(state)}</span>
+    <section aria-labelledby="log-heading" className="flex flex-col border border-hairline bg-panel">
+      <header className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-hairline bg-canvas px-3 py-2">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <h2 id="log-heading" className="text-sm font-semibold text-ink">Job log</h2>
+          <div className="flex items-center gap-1.5" role="status">
+            <span className={cx('h-1.5 w-1.5 rounded-full', dotClass(state))} aria-hidden="true" />
+            <span className={cx('text-xs font-medium', labelClass(state))}>{stateLabel(state)}</span>
+          </div>
         </div>
-        <span className="text-xs text-ink-faint">{events.length} lines</span>
+        <span className="text-xs text-ink-faint">{visible.length} {visible.length === 1 ? 'line' : 'lines'}</span>
       </header>
 
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className="transcript min-h-[280px] max-h-[460px] flex-1 overflow-y-auto px-3 py-2"
+        tabIndex={0}
+        aria-label="Log output"
+        className="transcript min-h-[240px] max-h-[460px] flex-1 overflow-y-auto px-3 py-2 sm:min-h-[280px]"
       >
         {visible.length === 0 ? (
-          <p className="text-ink-faint">Waiting for the first line of output.</p>
+          <p className="text-ink-faint">
+            {state === 'closed' ? 'This job produced no log output.' : 'Waiting for output.'}
+          </p>
         ) : (
           visible.map((event) =>
             event.type === 'STATE' ? (
@@ -118,7 +125,7 @@ export function LogViewer({ events, state }: LogViewerProps) {
                 className="my-1 flex gap-3 border-y border-hairline py-1 text-ink-muted"
               >
                 <span className="shrink-0 text-ink-faint">{formatClockTime(event.ts)}</span>
-                <span className="whitespace-pre-wrap break-words">{event.text}</span>
+                <span className="wrap-anywhere whitespace-pre-wrap">{event.text}</span>
               </div>
             ) : (
               <div
@@ -133,7 +140,7 @@ export function LogViewer({ events, state }: LogViewerProps) {
                 <span className="shrink-0 font-normal text-ink-faint">
                   {formatClockTime(event.ts)}
                 </span>
-                <span className="min-w-0 whitespace-pre-wrap break-words">{event.text}</span>
+                <span className="wrap-anywhere whitespace-pre-wrap">{event.text}</span>
               </div>
             ),
           )
@@ -141,14 +148,18 @@ export function LogViewer({ events, state }: LogViewerProps) {
       </div>
 
       {showControl ? (
-        <footer className="flex shrink-0 justify-end border-t border-hairline px-3 py-1.5">
-          <button
-            type="button"
-            onClick={paused ? handleResume : handlePause}
-            className="rounded-chip px-1 text-xs text-accent hover:underline"
-          >
-            {paused ? 'Resume' : 'Pause'}
-          </button>
+        <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-hairline px-3 py-2">
+          <span className="text-xs text-ink-faint">{paused ? 'Paused' : 'Viewing earlier output'}</span>
+          <div className="flex flex-wrap gap-2">
+            {paused ? null : (
+              <button type="button" onClick={handlePause} className="ui-button ui-button-secondary">
+                Pause
+              </button>
+            )}
+            <button type="button" onClick={handleResume} className="ui-button ui-button-secondary">
+              {paused ? 'Resume' : 'Jump to latest'}
+            </button>
+          </div>
         </footer>
       ) : null}
     </section>

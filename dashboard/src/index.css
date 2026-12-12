@@ -35,7 +35,7 @@
   --color-panel: #ffffff;
   --color-ink: #161a18;
   --color-ink-muted: #5c645f;
-  --color-ink-faint: #8c938e;
+  --color-ink-faint: #646c66;
 
   /* Separators. */
   --color-hairline: #dfe3df;
@@ -43,6 +43,7 @@
 
   /* Primary action, and "running / live". */
   --color-accent: #1b6b48;
+  --color-accent-hover: #145538;
   --color-accent-tint: #e4f0e9;
 
   /* Failure family: Failed, Lost, Revoked, Blocked. */
@@ -129,6 +130,38 @@
 }
 
 @layer components {
+  .ui-button {
+    @apply inline-flex min-h-9 items-center justify-center rounded-chip border px-3 py-1.5 text-sm font-medium;
+  }
+
+  .ui-button-primary {
+    @apply border-transparent bg-accent text-white enabled:hover:bg-accent-hover;
+  }
+
+  a.ui-button-primary:hover {
+    @apply bg-accent-hover;
+  }
+
+  .ui-button-secondary {
+    @apply border-hairline-strong bg-panel text-ink;
+  }
+
+  .ui-button-secondary:where(a, :enabled):hover {
+    @apply border-ink-faint bg-canvas;
+  }
+
+  .ui-button:disabled {
+    @apply cursor-not-allowed border-hairline bg-canvas text-ink-faint;
+  }
+
+  .ui-field {
+    @apply min-h-9 min-w-0 rounded-chip border border-hairline-strong bg-panel px-3 py-1.5 text-sm text-ink;
+  }
+
+  .ui-field[aria-invalid='true'] {
+    @apply border-failure;
+  }
+
   /**
    * The console transcript.
    *

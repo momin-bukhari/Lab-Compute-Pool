@@ -1,4 +1,3 @@
-import { cx } from '../lib/cx';
 import { MAX_CPU, MAX_MEMORY_MB, MAX_TIMEOUT_S, MIN_CPU, MIN_MEMORY_MB, MIN_TIMEOUT_S } from '../lib/constants';
 
 /**
@@ -11,9 +10,9 @@ import { MAX_CPU, MAX_MEMORY_MB, MAX_TIMEOUT_S, MIN_CPU, MIN_MEMORY_MB, MIN_TIME
  */
 
 interface ResourceValues {
-  cpu: number;
-  memoryMb: number;
-  timeoutS: number;
+  cpu: string;
+  memoryMb: string;
+  timeoutS: string;
 }
 
 /** The field-level errors the API reported, keyed by the API's field names. */
@@ -25,8 +24,6 @@ interface ResourceInputsProps {
   values: ResourceValues;
   onChange: (values: ResourceValues) => void;
   errors?: ResourceErrors | undefined;
-  /** Hides the labels' hints, used where the form is shown inline. */
-  compact?: boolean;
 }
 
 export function ResourceInputs({ values, onChange, errors = {} }: ResourceInputsProps) {
@@ -42,13 +39,16 @@ export function ResourceInputs({ values, onChange, errors = {} }: ResourceInputs
           id="cpu"
           name="cpu"
           type="number"
+          required
+          aria-invalid={Boolean(errors.cpu)}
+          aria-describedby="cpu-hint"
           inputMode="decimal"
           min={MIN_CPU}
           max={MAX_CPU}
           step={0.5}
           value={values.cpu}
-          onChange={(event) => onChange({ ...values, cpu: Number(event.target.value) })}
-          className={inputClass(errors.cpu)}
+          onChange={(event) => onChange({ ...values, cpu: event.target.value })}
+          className="ui-field w-full font-mono tabular-nums"
         />
         <span className="text-xs text-ink-faint">vCPU</span>
       </Field>
@@ -63,13 +63,16 @@ export function ResourceInputs({ values, onChange, errors = {} }: ResourceInputs
           id="memory_mb"
           name="memory_mb"
           type="number"
+          required
+          aria-invalid={Boolean(errors.memory_mb)}
+          aria-describedby="memory_mb-hint"
           inputMode="numeric"
           min={MIN_MEMORY_MB}
           max={MAX_MEMORY_MB}
           step={1}
           value={values.memoryMb}
-          onChange={(event) => onChange({ ...values, memoryMb: Number(event.target.value) })}
-          className={inputClass(errors.memory_mb)}
+          onChange={(event) => onChange({ ...values, memoryMb: event.target.value })}
+          className="ui-field w-full font-mono tabular-nums"
         />
         <span className="text-xs text-ink-faint">MB</span>
       </Field>
@@ -84,13 +87,16 @@ export function ResourceInputs({ values, onChange, errors = {} }: ResourceInputs
           id="timeout_s"
           name="timeout_s"
           type="number"
+          required
+          aria-invalid={Boolean(errors.timeout_s)}
+          aria-describedby="timeout_s-hint"
           inputMode="numeric"
           min={MIN_TIMEOUT_S}
           max={MAX_TIMEOUT_S}
           step={1}
           value={values.timeoutS}
-          onChange={(event) => onChange({ ...values, timeoutS: Number(event.target.value) })}
-          className={inputClass(errors.timeout_s)}
+          onChange={(event) => onChange({ ...values, timeoutS: event.target.value })}
+          className="ui-field w-full font-mono tabular-nums"
         />
         <span className="text-xs text-ink-faint">seconds</span>
       </Field>
@@ -101,7 +107,7 @@ export function ResourceInputs({ values, onChange, errors = {} }: ResourceInputs
 interface FieldProps {
   id: string;
   label: string;
-  hint?: string | undefined;
+  hint: string;
   error?: string | undefined;
   children: React.ReactNode;
 }
@@ -115,20 +121,9 @@ function Field({ id, label, hint, error, children }: FieldProps) {
       <div className="flex items-center gap-2">
         {children}
       </div>
-      {error ? (
-        <p className="text-xs text-failure">{error}</p>
-      ) : hint ? (
-        <p className="text-xs text-ink-faint">{hint}</p>
-      ) : null}
+      <p id={`${id}-hint`} className={error ? 'text-xs text-failure' : 'text-xs text-ink-faint'}>
+        {error ?? hint}
+      </p>
     </div>
-  );
-}
-
-/** The shared input style, with the error state built in. */
-function inputClass(error?: string): string {
-  return cx(
-    'h-8 w-full rounded-chip border bg-panel px-2 text-sm text-ink',
-    'font-mono tabular-nums',
-    error ? 'border-failure' : 'border-hairline-strong',
   );
 }

@@ -35,9 +35,9 @@ export function NewJobPage() {
 
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [script, setScript] = useState(DEFAULT_SCRIPT);
-  const [cpu, setCpu] = useState(DEFAULT_CPU);
-  const [memoryMb, setMemoryMb] = useState(DEFAULT_MEMORY_MB);
-  const [timeoutS, setTimeoutS] = useState(DEFAULT_TIMEOUT_S);
+  const [cpu, setCpu] = useState(String(DEFAULT_CPU));
+  const [memoryMb, setMemoryMb] = useState(String(DEFAULT_MEMORY_MB));
+  const [timeoutS, setTimeoutS] = useState(String(DEFAULT_TIMEOUT_S));
   const [formError, setFormError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<ResourceErrors>({});
 
@@ -67,9 +67,9 @@ export function NewJobPage() {
       const response = await submit.mutateAsync({
         image,
         command: ['sh', '-c', script],
-        cpu,
-        memory_mb: memoryMb,
-        timeout_s: timeoutS,
+        cpu: Number(cpu),
+        memory_mb: Number(memoryMb),
+        timeout_s: Number(timeoutS),
       });
       navigate(`/jobs/${response.job_id}`);
     } catch (caught) {
@@ -81,7 +81,7 @@ export function NewJobPage() {
         });
         setFormError(caught.message);
       } else {
-        setFormError('The pool did not respond. Retry in 4s.');
+        setFormError('Could not submit the job. Try again.');
       }
     }
   };
@@ -96,7 +96,7 @@ export function NewJobPage() {
   );
 
   return (
-    <div className="px-6 py-6">
+    <div className="px-4 py-6 sm:px-6">
       <div className="w-full max-w-[760px]">
         <h1 className="text-2xl font-semibold tracking-tight text-ink">Submit a job</h1>
 
@@ -112,7 +112,8 @@ export function NewJobPage() {
               value={image}
               onChange={(event) => setSelectedImage(event.target.value)}
               disabled={images.isLoading || imageOptions.length === 0}
-              className="h-8 w-full max-w-[420px] rounded-chip border border-hairline-strong bg-panel px-2 font-mono text-sm text-ink disabled:text-ink-faint"
+              aria-describedby="image-note"
+              className="ui-field w-full max-w-[420px] font-mono disabled:text-ink-faint"
             >
               {imageOptions.length === 0 ? (
                 <option value="">
@@ -134,15 +135,16 @@ export function NewJobPage() {
                 </button>
               </p>
             ) : null}
-            <p className="mt-2 text-xs text-ink-faint">
+            <p id="image-note" className="mt-2 text-xs text-ink-faint">
               Jobs run with no network access. Every dependency must already be inside the image.
             </p>
           </Section>
 
           {/* SOURCE -------------------------------------------------------- */}
           <Section label="Source">
-            <div className="flex items-center gap-4">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 sm:flex-nowrap">
               <SegmentedControl
+                label="Source files"
                 options={[
                   { value: 'none', label: 'No source files' },
                   { value: 'archive', label: 'Upload archive', disabled: true },
@@ -168,37 +170,39 @@ export function NewJobPage() {
               spellCheck={false}
               value={script}
               onChange={(event) => setScript(event.target.value)}
-              className="transcript w-full resize-y rounded-chip border border-hairline-strong bg-panel px-2 py-1.5 text-ink"
+              aria-invalid={scriptTooLong}
+              aria-describedby={scriptTooLong ? 'script-limit' : 'script-length'}
+              className="ui-field transcript block w-full resize-y"
             />
 
-            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
-              {STARTER_SCRIPTS.map((starter) => (
-                <button
-                  key={starter.label}
-                  type="button"
-                  title={starter.purpose}
-                  onClick={() => setScript(starter.script)}
-                  className="text-xs text-ink-muted underline decoration-hairline-strong hover:text-ink hover:decoration-ink"
-                >
-                  {starter.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="mt-1 flex justify-end">
+            <div className="mt-2 flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+              <div className="flex flex-wrap gap-x-4 gap-y-1" role="group" aria-label="Starter scripts">
+                {STARTER_SCRIPTS.map((starter) => (
+                  <button
+                    key={starter.label}
+                    type="button"
+                    title={starter.purpose}
+                    onClick={() => setScript(starter.script)}
+                    className="min-h-7 text-xs text-ink-muted underline decoration-hairline-strong underline-offset-3 hover:text-ink hover:decoration-current"
+                  >
+                    {starter.label}
+                  </button>
+                ))}
+              </div>
               <span
+                id="script-length"
                 className={cx(
-                  'font-mono text-xs tabular-nums',
+                  'py-1 font-mono text-xs tabular-nums',
                   scriptTooLong ? 'text-failure' : 'text-ink-faint',
                 )}
               >
                 {scriptLength} / {MAX_SCRIPT_LENGTH}
+                <span className="sr-only"> characters</span>
               </span>
             </div>
             {scriptTooLong ? (
-              <p className="text-right text-xs text-failure">
-                The script travels inline as a single argument and is limited to {MAX_SCRIPT_LENGTH}{' '}
-                characters.
+              <p id="script-limit" className="mt-2 text-xs text-failure">
+                Shorten the script to {MAX_SCRIPT_LENGTH} characters or fewer.
               </p>
             ) : null}
           </Section>
@@ -226,11 +230,11 @@ export function NewJobPage() {
             </p>
           ) : null}
 
-          <div className="mt-6">
+          <div className="mt-2 border-t border-hairline pt-4">
             <button
               type="submit"
               disabled={!canSubmit}
-              className="h-8 rounded-chip bg-accent px-3 text-sm font-medium text-white disabled:cursor-not-allowed disabled:bg-hairline-strong"
+              className="ui-button ui-button-primary max-sm:w-full"
             >
               {submit.isPending ? 'Submitting…' : 'Submit job'}
             </button>
@@ -261,6 +265,8 @@ interface SegmentedOption {
 }
 
 interface SegmentedControlProps {
+  label: string;
+  className?: string;
   options: SegmentedOption[];
   value: string;
   onChange: (value: string) => void;
@@ -272,9 +278,13 @@ interface SegmentedControlProps {
  * The active segment is the accent tint rather than a solid fill, so the
  * control reads as part of the page's chrome rather than as a button.
  */
-export function SegmentedControl({ options, value, onChange }: SegmentedControlProps) {
+export function SegmentedControl({ label, className, options, value, onChange }: SegmentedControlProps) {
   return (
-    <div className="inline-flex rounded-chip border border-hairline-strong bg-panel p-px">
+    <div
+      role="group"
+      aria-label={label}
+      className={cx('inline-flex max-w-full flex-wrap gap-0.5 rounded-chip border border-hairline-strong bg-panel p-0.5', className)}
+    >
       {options.map((option) => {
         const active = option.value === value;
         return (
@@ -282,15 +292,16 @@ export function SegmentedControl({ options, value, onChange }: SegmentedControlP
             key={option.value}
             type="button"
             disabled={option.disabled}
+            aria-pressed={active}
             title={option.disabled ? 'Not available in this version' : undefined}
             onClick={() => onChange(option.value)}
             className={cx(
-              'rounded-[2px] px-2 py-1 text-xs',
+              'min-h-8 rounded-[2px] px-2 py-1 text-xs',
               active
                 ? 'bg-accent-tint font-medium text-accent'
                 : option.disabled
                   ? 'cursor-not-allowed text-ink-faint/60'
-                  : 'text-ink-muted hover:text-ink',
+                  : 'text-ink-muted hover:bg-canvas hover:text-ink',
             )}
           >
             {option.label}

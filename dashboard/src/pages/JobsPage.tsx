@@ -19,9 +19,7 @@ import type { JobStatus, JobSummary } from '../api/types';
  * seconds while something is still running and stops when nothing is, because a
  * list of finished jobs does not change on its own.
  *
- * The timestamp under the toolbar says when the list was last read rather than
- * showing a spinner: a spinner says "something is happening", and the student
- * needs to know that the data they are looking at is current.
+ * The footer reports when the list was last read.
  */
 
 /** The page size of the list. */
@@ -34,6 +32,7 @@ const FILTERS: Array<{ value: string; label: string; status?: JobStatus }> = [
   { value: 'running', label: 'Running', status: 'RUNNING' },
   { value: 'finished', label: 'Finished', status: 'SUCCEEDED' },
   { value: 'failed', label: 'Failed', status: 'FAILED' },
+  { value: 'cancelled', label: 'Cancelled', status: 'CANCELLED' },
 ];
 
 export function JobsPage() {
@@ -144,7 +143,8 @@ export function JobsPage() {
     {
       key: 'machine',
       header: 'Machine',
-      width: '120px',
+      width: '144px',
+      className: 'whitespace-nowrap',
       render: (job) => (
         <span className="font-mono text-sm text-ink">{hostnameOf(workers.data?.items, job.worker_id)}</span>
       ),
@@ -152,26 +152,27 @@ export function JobsPage() {
   ];
 
   const isFiltered = search.trim().length > 0;
-  const firstRow = total === 0 ? 0 : view.offset + 1;
-  const lastRow = view.offset + items.length;
+  const firstRow = items.length > 0 ? view.offset + 1 : 0;
+  const lastRow = items.length > 0 ? view.offset + items.length : 0;
 
   return (
-    <div className="px-6 py-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-ink">My jobs</h1>
-          <p className="mt-1 text-xs text-ink-faint">
-            <UpdatedAt timestamp={jobs.dataUpdatedAt} />
-          </p>
-        </div>
+    <div className="px-4 py-6 sm:px-6">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-semibold tracking-tight text-ink">My jobs</h1>
+        <Link to="/jobs/new" className="ui-button ui-button-primary">
+          Submit job
+        </Link>
+      </header>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <SegmentedControl
-            options={FILTERS.map((entry) => ({ value: entry.value, label: entry.label }))}
-            value={view.filter}
-            onChange={(filter) => setView({ filter, offset: 0 })}
-          />
-
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-hairline pt-4">
+        <SegmentedControl
+          label="Filter by job status"
+          className="max-sm:grid max-sm:w-full max-sm:grid-cols-3"
+          options={FILTERS.map((entry) => ({ value: entry.value, label: entry.label }))}
+          value={view.filter}
+          onChange={(filter) => setView({ filter, offset: 0 })}
+        />
+        <div className="w-full sm:w-auto">
           <label htmlFor="job-search" className="sr-only">
             Search job id
           </label>
@@ -181,78 +182,86 @@ export function JobsPage() {
             placeholder="Search job id"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            className="h-8 w-[180px] rounded-chip border border-hairline-strong bg-panel px-2 font-mono text-sm text-ink"
+            className="ui-field w-full sm:w-[200px]"
           />
-
-          <Link
-            to="/jobs/new"
-            className="inline-flex h-8 items-center rounded-chip bg-accent px-3 text-sm font-medium text-white"
-          >
-            Submit job
-          </Link>
         </div>
       </div>
 
-      <div className="mt-4 border-t border-hairline">
+      <div className="mt-3 border-y border-hairline">
         {jobs.isError ? (
-          <p role="alert" className="px-3 py-6 text-sm text-failure">
-            The pool did not respond. Retry in 4s.
-          </p>
-        ) : jobs.isPending ? (
-          <p className="px-3 py-6 text-sm text-ink-faint">Loading jobs.</p>
-        ) : (
+          <div className="flex flex-wrap items-center gap-3 px-3 py-3">
+            <p role="alert" className="text-sm text-failure">
+              {jobs.data ? 'Could not refresh jobs.' : 'Could not load jobs.'}
+            </p>
+            <button
+              type="button"
+              disabled={jobs.isFetching}
+              onClick={() => void jobs.refetch()}
+              className="ui-button ui-button-secondary"
+            >
+              {jobs.isFetching ? 'Retrying…' : 'Try again'}
+            </button>
+          </div>
+        ) : null}
+        {jobs.isPending ? (
+          <p role="status" className="px-3 py-6 text-sm text-ink-faint">Loading jobs.</p>
+        ) : null}
+        {jobs.data ? (
           <DataTable
+            label="Jobs"
             columns={columns}
             rows={visible}
             rowKey={(job) => job.job_id}
             empty={
-              total === 0 ? (
+              total === 0 && view.filter === 'all' && !isFiltered ? (
                 <EmptyState
                   title="No jobs yet."
                   description="Submit a job to start using idle lab machines."
-                  action={
-                    <Link
-                      to="/jobs/new"
-                      className="inline-flex h-8 items-center rounded-chip bg-accent px-3 text-sm font-medium text-white"
-                    >
-                      Submit a job
-                    </Link>
-                  }
                 />
               ) : (
                 <EmptyState title="No jobs match this filter." />
               )
             }
           />
-        )}
+        ) : null}
       </div>
 
-      <div className="mt-3 flex items-center justify-between text-xs text-ink-muted">
-        <span>
-          {isFiltered
-            ? `${visible.length} of ${items.length} rows on this page match “${search.trim()}”`
-            : `Showing ${firstRow}–${lastRow} of ${total}`}
-        </span>
-
-        <span className="flex items-center gap-2">
-          <button
-            type="button"
-            disabled={view.offset === 0}
-            onClick={() => setView((current) => ({ ...current, offset: Math.max(0, current.offset - PAGE_SIZE) }))}
-            className="rounded-chip border border-hairline-strong px-2 py-1 disabled:cursor-not-allowed disabled:text-ink-faint"
-          >
-            Previous
-          </button>
-          <button
-            type="button"
-            disabled={view.offset + items.length >= total}
-            onClick={() => setView((current) => ({ ...current, offset: current.offset + PAGE_SIZE }))}
-            className="rounded-chip border border-hairline-strong px-2 py-1 disabled:cursor-not-allowed disabled:text-ink-faint"
-          >
-            Next
-          </button>
-        </span>
-      </div>
+      {jobs.data || view.offset > 0 ? (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
+          <div className="min-w-0 wrap-anywhere">
+            {jobs.data ? (
+              <>
+                <p>
+                  {isFiltered
+                    ? `${visible.length} of ${items.length} rows on this page match “${search.trim()}”`
+                    : `Showing ${firstRow}–${lastRow} of ${total}`}
+                </p>
+                <UpdatedAt timestamp={jobs.dataUpdatedAt} />
+              </>
+            ) : null}
+          </div>
+          {total > PAGE_SIZE || view.offset > 0 ? (
+            <nav aria-label="Job pages" className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={view.offset === 0}
+                onClick={() => setView((current) => ({ ...current, offset: Math.max(0, current.offset - PAGE_SIZE) }))}
+                className="ui-button ui-button-secondary"
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                disabled={view.offset + items.length >= total}
+                onClick={() => setView((current) => ({ ...current, offset: current.offset + PAGE_SIZE }))}
+                className="ui-button ui-button-secondary"
+              >
+                Next
+              </button>
+            </nav>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -266,10 +275,11 @@ export function JobsPage() {
  */
 function UpdatedAt({ timestamp }: { timestamp: number }) {
   const now = useNow();
+  const age = now - timestamp;
 
-  if (!timestamp) {
-    return <span className="text-ink-faint">updated just now</span>;
-  }
-
-  return <span className="text-ink-faint">updated {formatDuration(now - timestamp)} ago</span>;
+  return (
+    <p className="mt-1 text-ink-faint">
+      {age < 1_000 ? 'Updated just now' : `Updated ${formatDuration(age)} ago`}
+    </p>
+  );
 }
