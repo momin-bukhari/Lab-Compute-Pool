@@ -4,10 +4,11 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { JobDetailResponse } from '../api/types';
 import { DEFAULT_SCRIPT, JOB_TEMPLATES } from '../lib/constants';
+import { saveJobDraft } from '../lib/jobDraft';
 import { NewJobPage } from './NewJobPage';
 
 const { submit, session, loadJob } = vi.hoisted(() => ({
-  submit: vi.fn(), session: { id: 'student-a', role: 'STUDENT' }, loadJob: vi.fn(),
+  submit: vi.fn(), session: { id: 'student-a', role: 'STUDENT', token: 'session-a' }, loadJob: vi.fn(),
 }));
 
 vi.mock('../api/catalog', () => ({
@@ -21,7 +22,7 @@ vi.mock('../api/jobs', () => ({
   useSubmitJobMutation: () => ({ mutateAsync: submit, isPending: false }),
 }));
 
-vi.mock('../state/auth', () => ({ useAuth: () => ({ user: session, sessionToken: null }) }));
+vi.mock('../state/auth', () => ({ useAuth: () => ({ user: session, sessionToken: session.token }) }));
 
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -31,7 +32,9 @@ beforeEach(() => {
   submit.mockReset();
   loadJob.mockReset().mockReturnValue({});
   session.id = 'student-a';
+  session.token = 'session-a';
   localStorage.clear();
+  localStorage.setItem('labpool.access_token', session.token);
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -176,6 +179,39 @@ it('keeps a draft after a failed submission and clears it after success', async 
   expect(localStorage.getItem('labpool.job-draft.student-a')).toBeNull();
 });
 
+it('preserves a newer draft written in another tab while the older version submits', async () => {
+  editScript('echo original');
+  const form = container.querySelector('form')!;
+  let finishSubmission!: (value: { job_id: string }) => void;
+  submit.mockReturnValueOnce(new Promise((resolve) => { finishSubmission = resolve; }));
+
+  act(() => form.requestSubmit());
+  expect(submit).toHaveBeenCalledWith({
+    image: 'alpine:3', command: ['sh', '-c', 'echo original'], cpu: 1, memory_mb: 512, timeout_s: 300,
+  });
+
+  saveJobDraft('student-a', {
+    image: 'alpine:3.22', script: 'echo newer', cpu: '2', memoryMb: '1024', timeoutS: '600',
+  });
+  await act(async () => { finishSubmission({ job_id: 'old-job' }); });
+  expect(JSON.parse(localStorage.getItem('labpool.job-draft.student-a')!)).toMatchObject({
+    image: 'alpine:3.22', script: 'echo newer', cpu: '2', memoryMb: '1024', timeoutS: '600',
+  });
+});
+
+it('clears a matching draft after submission and retains it on failure', async () => {
+  editScript('echo submitted');
+  submit.mockResolvedValueOnce({ job_id: 'new-job' });
+  await act(async () => container.querySelector('form')!.requestSubmit());
+  expect(localStorage.getItem('labpool.job-draft.student-a')).toBeNull();
+
+  renderForm('failed retry');
+  editScript('echo keep after failure');
+  submit.mockRejectedValueOnce(new Error('network failure'));
+  await act(async () => container.querySelector('form')!.requestSubmit());
+  expect(localStorage.getItem('labpool.job-draft.student-a')).toContain('echo keep after failure');
+});
+
 it('continues to work with malformed, unsupported, or inaccessible storage', () => {
   for (const [index, saved] of ['{', '{"version":0,"script":"old"}'].entries()) {
     localStorage.setItem('labpool.job-draft.student-a', saved);
@@ -247,5 +283,5 @@ it('never prefills another student’s configuration', () => {
   copyJob({ owner: { id: 'student-b' } });
   expect(container.querySelector('[role="alert"]')?.textContent).toContain('Could not load the job');
   expect(container.querySelector('textarea')?.value).toBe(DEFAULT_SCRIPT);
-  expect(localStorage.length).toBe(0);
+  expect(localStorage.getItem('labpool.job-draft.student-b')).toBeNull();
 });

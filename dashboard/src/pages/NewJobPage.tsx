@@ -120,18 +120,24 @@ function NewJobForm({ userId, copyFrom, copyFailed }: {
     setFormError(null);
     setFieldErrors({});
     const form = event.currentTarget;
-    const savedAtSubmit = readJobDraft(userId);
+    const submission = {
+      image,
+      command: ['sh', '-c', script],
+      cpu: Number(cpu),
+      memory_mb: Number(memoryMb),
+      timeout_s: Number(timeoutS),
+    };
 
     try {
-      const response = await submit.mutateAsync({
-        image,
-        command: ['sh', '-c', script],
-        cpu: Number(cpu),
-        memory_mb: Number(memoryMb),
-        timeout_s: Number(timeoutS),
-      });
+      const response = await submit.mutateAsync(submission);
       if (sessionToken !== getStoredToken()) return;
-      if (JSON.stringify(readJobDraft(userId)) === JSON.stringify(savedAtSubmit)) {
+      const currentDraft = readJobDraft(userId);
+      if (currentDraft &&
+          currentDraft.image === submission.image &&
+          currentDraft.script === submission.command[2] &&
+          Number(currentDraft.cpu) === submission.cpu &&
+          Number(currentDraft.memoryMb) === submission.memory_mb &&
+          Number(currentDraft.timeoutS) === submission.timeout_s) {
         clearJobDraft(userId);
       }
       if (form.isConnected) navigate(`/jobs/${response.job_id}`);
