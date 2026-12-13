@@ -45,40 +45,37 @@ export const DEFAULT_MEMORY_MB = 512;
 /** Default job timeout, in seconds. */
 export const DEFAULT_TIMEOUT_S = 300;
 
-/** One starter script offered on the submit form. */
-export interface StarterScript {
-  /** A short label, shown as a plain text link. */
-  label: string;
-  /** The script itself. */
-  script: string;
-  /** What the script demonstrates, shown as the link's title. */
-  purpose: string;
-}
-
-/**
- * Starter scripts that run in `alpine:3` and do something worth watching.
- *
- * These are the scripts a new student clicks first, so each one proves a
- * different property of the pool: that it runs, that it streams, and that it is
- * isolated.
- */
-export const STARTER_SCRIPTS: StarterScript[] = [
-  {
-    label: 'hello from the pool',
-    purpose: 'Report the machine, the user and the core count',
-    script: 'echo "hello from the lab pool"; uname -a; id -u; nproc',
-  },
-  {
-    label: 'step counter (shows live tail)',
-    purpose: 'Produce output slowly enough to watch it arrive',
-    script: 'for i in $(seq 1 5); do echo "step $i"; sleep 2; done',
-  },
-  {
-    label: 'prove no network',
-    purpose: 'Show that the container has no outbound access',
-    script: 'wget -qO- https://example.com || echo "no network — expected"',
-  },
-];
-
 /** The script the form opens with. */
-export const DEFAULT_SCRIPT = STARTER_SCRIPTS[0]?.script ?? 'echo hello';
+export const DEFAULT_SCRIPT = 'printf "%s\\n" "Hello from the Lab Compute Pool!"';
+
+/** Editable examples using the POSIX shell and utilities available in Alpine. */
+export const JOB_TEMPLATES = [
+  {
+    label: 'Hello World',
+    script: DEFAULT_SCRIPT,
+  },
+  {
+    label: 'Basic System Information',
+    script: ['uname -srm', 'id'].join('\n'),
+  },
+  {
+    label: 'Mathematical Calculation',
+    script: [
+      'total=0',
+      'for n in 1 2 3 4 5; do',
+      '  total=$((total + n * n))',
+      'done',
+      'printf "Sum of squares from 1 to 5: %s\\n" "$total"',
+    ].join('\n'),
+  },
+  {
+    label: 'Simulated Long-Running Job',
+    script: [
+      'for step in 1 2 3 4 5; do',
+      '  printf "Step %s of 5\\n" "$step"',
+      '  sleep 5',
+      'done',
+      'printf "%s\\n" "Finished"',
+    ].join('\n'),
+  },
+] as const;

@@ -10,8 +10,8 @@ import {
   DEFAULT_MEMORY_MB,
   DEFAULT_SCRIPT,
   DEFAULT_TIMEOUT_S,
+  JOB_TEMPLATES,
   MAX_SCRIPT_LENGTH,
-  STARTER_SCRIPTS,
 } from '../lib/constants';
 import { shortDigest } from '../lib/format';
 import { cx } from '../lib/cx';
@@ -160,6 +160,24 @@ export function NewJobPage() {
 
           {/* COMMAND ------------------------------------------------------- */}
           <Section label="Command">
+            <label htmlFor="job-template" className="mb-1 block text-xs font-medium text-ink-muted">
+              Job template
+            </label>
+            <select
+              id="job-template"
+              value=""
+              onChange={(event) => {
+                const template = JOB_TEMPLATES.find((item) => item.label === event.target.value);
+                if (template && template.script !== script &&
+                    (script.length === 0 || window.confirm('Replace the current script with this template?'))) {
+                  setScript(template.script);
+                }
+              }}
+              className="ui-field mb-3 w-full max-w-[420px]"
+            >
+              <option value="">Choose a template…</option>
+              {JOB_TEMPLATES.map(({ label }) => <option key={label}>{label}</option>)}
+            </select>
             <label htmlFor="script" className="sr-only">
               Script
             </label>
@@ -175,20 +193,7 @@ export function NewJobPage() {
               className="ui-field transcript block w-full resize-y"
             />
 
-            <div className="mt-2 flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-              <div className="flex flex-wrap gap-x-4 gap-y-1" role="group" aria-label="Starter scripts">
-                {STARTER_SCRIPTS.map((starter) => (
-                  <button
-                    key={starter.label}
-                    type="button"
-                    title={starter.purpose}
-                    onClick={() => setScript(starter.script)}
-                    className="min-h-7 text-xs text-ink-muted underline decoration-hairline-strong underline-offset-3 hover:text-ink hover:decoration-current"
-                  >
-                    {starter.label}
-                  </button>
-                ))}
-              </div>
+            <div className="mt-2 flex justify-end">
               <span
                 id="script-length"
                 className={cx(
