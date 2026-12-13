@@ -32,19 +32,22 @@ function restoreResource(value: unknown, min: number, max: number, step: number,
     : fallback;
 }
 
+export function restoreJobFormValues(saved: StoredDraft): JobFormValues {
+  return {
+    image: typeof saved.image === 'string' && saved.image.trim() ? saved.image : null,
+    script: typeof saved.script === 'string' ? saved.script : DEFAULT_JOB_FORM.script,
+    cpu: restoreResource(saved.cpu, MIN_CPU, MAX_CPU, CPU_STEP, DEFAULT_JOB_FORM.cpu),
+    memoryMb: restoreResource(saved.memoryMb, MIN_MEMORY_MB, MAX_MEMORY_MB, 1, DEFAULT_JOB_FORM.memoryMb),
+    timeoutS: restoreResource(saved.timeoutS, MIN_TIMEOUT_S, MAX_TIMEOUT_S, 1, DEFAULT_JOB_FORM.timeoutS),
+  };
+}
+
 export function readJobDraft(userId: string): JobFormValues | null {
   try {
     const raw = window.localStorage.getItem(draftKey(userId));
     if (raw === null) return null;
     const saved = JSON.parse(raw) as StoredDraft | null;
-    if (saved?.version !== 1) return null;
-    return {
-      image: typeof saved.image === 'string' && saved.image.trim() ? saved.image : null,
-      script: typeof saved.script === 'string' ? saved.script : DEFAULT_JOB_FORM.script,
-      cpu: restoreResource(saved.cpu, MIN_CPU, MAX_CPU, CPU_STEP, DEFAULT_JOB_FORM.cpu),
-      memoryMb: restoreResource(saved.memoryMb, MIN_MEMORY_MB, MAX_MEMORY_MB, 1, DEFAULT_JOB_FORM.memoryMb),
-      timeoutS: restoreResource(saved.timeoutS, MIN_TIMEOUT_S, MAX_TIMEOUT_S, 1, DEFAULT_JOB_FORM.timeoutS),
-    };
+    return saved?.version === 1 ? restoreJobFormValues(saved) : null;
   } catch {
     return null;
   }

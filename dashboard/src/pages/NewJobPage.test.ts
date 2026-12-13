@@ -2,10 +2,13 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { JobDetailResponse } from '../api/types';
 import { DEFAULT_SCRIPT, JOB_TEMPLATES } from '../lib/constants';
 import { NewJobPage } from './NewJobPage';
 
-const { submit, session } = vi.hoisted(() => ({ submit: vi.fn(), session: { id: 'student-a' } }));
+const { submit, session, loadJob } = vi.hoisted(() => ({
+  submit: vi.fn(), session: { id: 'student-a', role: 'STUDENT' }, loadJob: vi.fn(),
+}));
 
 vi.mock('../api/catalog', () => ({
   useCatalogImagesQuery: () => ({
@@ -14,6 +17,7 @@ vi.mock('../api/catalog', () => ({
 }));
 
 vi.mock('../api/jobs', () => ({
+  useJobQuery: loadJob,
   useSubmitJobMutation: () => ({ mutateAsync: submit, isPending: false }),
 }));
 
@@ -25,6 +29,7 @@ let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   submit.mockReset();
+  loadJob.mockReset().mockReturnValue({});
   session.id = 'student-a';
   localStorage.clear();
   container = document.createElement('div');
@@ -40,8 +45,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function renderForm(key = 'new-job') {
-  act(() => root.render(createElement(MemoryRouter, { key }, createElement(NewJobPage))));
+function renderForm(key = 'new-job', path = '/jobs/new') {
+  act(() => root.render(createElement(MemoryRouter, { key, initialEntries: [path] }, createElement(NewJobPage))));
 }
 
 function selectValue(id: string, value: string) {
@@ -182,4 +187,65 @@ it('continues to work with malformed, unsupported, or inaccessible storage', () 
   renderForm('storage disabled');
   editScript('echo still editable');
   expect(container.querySelector('textarea')?.value).toBe('echo still editable');
+});
+
+const original = {
+  job_id: 'original-job', image: 'alpine:3.22', command: ['sh', '-c', 'echo previous run'],
+  cpu: 2.5, memory_mb: 1024, timeout_s: 120, owner: { id: 'student-a' },
+} satisfies Partial<Omit<JobDetailResponse, 'owner'>> & { owner: Pick<JobDetailResponse['owner'], 'id'> };
+
+function copyJob(overrides: Partial<typeof original> = {}, key = 'copy-job') {
+  loadJob.mockImplementation((id: string) => ({ data: id === original.job_id ? { ...original, ...overrides } : undefined }));
+  renderForm(key, `/jobs/new?copy=${original.job_id}`);
+}
+
+it('prefills and saves the copied configuration and waits for explicit submission', async () => {
+  copyJob();
+  const value = (id: string) => container.querySelector<HTMLInputElement>(id)?.value;
+  expect(['#image', '#script', '#cpu', '#memory_mb', '#timeout_s'].map(value)).toEqual([
+    'alpine:3.22', 'echo previous run', '2.5', '1024', '120',
+  ]);
+  expect(submit).not.toHaveBeenCalled();
+
+  renderForm('reload after copy');
+  expect(value('#script')).toBe('echo previous run');
+  editScript('echo edited copy');
+  submit.mockResolvedValue({ job_id: 'new-job' });
+  await act(async () => container.querySelector('form')!.requestSubmit());
+  expect(submit).toHaveBeenCalledExactlyOnceWith({
+    image: 'alpine:3.22', command: ['sh', '-c', 'echo edited copy'], cpu: 2.5, memory_mb: 1024, timeout_s: 120,
+  });
+  expect(original.command).toEqual(['sh', '-c', 'echo previous run']);
+});
+
+it('keeps an existing draft until the student chooses to replace it', () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  chooseTemplate('Mathematical Calculation');
+  copyJob();
+  const button = (label: string) => Array.from(container.querySelectorAll('button')).find((item) => item.textContent?.trim() === label)!;
+  expect(container.querySelector('textarea')?.value).toBe(JOB_TEMPLATES[2].script);
+  act(() => button('Keep draft').click());
+  expect(container.querySelector('textarea')?.value).toBe(JOB_TEMPLATES[2].script);
+
+  copyJob({}, 'copy again');
+  act(() => button('Replace draft').click());
+  expect(container.querySelector('textarea')?.value).toBe('echo previous run');
+  expect(localStorage.getItem('labpool.job-draft.student-a')).toContain('echo previous run');
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it('requires an approved replacement for a retired image and quotes separate command arguments', () => {
+  copyJob({ image: 'retired:1', command: ['printf', '%s\\n', "it's $literal"] });
+  expect(container.querySelector('textarea')?.value).toBe("exec 'printf' '%s\\n' 'it'\\''s $literal'");
+  const button = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  expect(button.disabled).toBe(true);
+  selectValue('#image', 'alpine:3');
+  expect(button.disabled).toBe(false);
+});
+
+it('never prefills another student’s configuration', () => {
+  copyJob({ owner: { id: 'student-b' } });
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain('Could not load the job');
+  expect(container.querySelector('textarea')?.value).toBe(DEFAULT_SCRIPT);
+  expect(localStorage.length).toBe(0);
 });

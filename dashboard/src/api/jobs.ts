@@ -52,7 +52,7 @@ export async function listJobs(params: ListJobsParams = {}): Promise<JobListResp
 
 /** Reads one job with its attempt history. */
 export async function getJob(jobId: string): Promise<JobDetailResponse> {
-  return apiFetch<JobDetailResponse>(`/jobs/${jobId}`);
+  return apiFetch<JobDetailResponse>(`/jobs/${encodeURIComponent(jobId)}`);
 }
 
 /** The body of a job submission. */
@@ -128,6 +128,7 @@ export function useJobQuery(jobId: string) {
   return useQuery({
     queryKey: ['job', jobId],
     queryFn: () => getJob(jobId),
+    enabled: Boolean(jobId),
     retry: false,
     refetchInterval: (query) => {
       const data = query.state.data;

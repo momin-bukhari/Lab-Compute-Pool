@@ -184,6 +184,12 @@ function JobDetail({ id }: { id: string }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to={`/jobs/new?${new URLSearchParams({ copy: detail.job_id })}`}
+            className="ui-button ui-button-secondary"
+          >
+            Copy job
+          </Link>
           {isQueued ? (
             <button
               type="button"

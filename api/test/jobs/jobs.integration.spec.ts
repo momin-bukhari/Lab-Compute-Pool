@@ -8,7 +8,7 @@ import {
   resetDatabase,
   SKIP_REASON,
 } from '../integration/test-harness';
-import { createImage, createUser, loginAs, request } from '../integration/fixtures';
+import { createImage, createUser, createWorker, loginAs, request } from '../integration/fixtures';
 
 /**
  * Student-facing job endpoints: submission, listing, detail, ownership and
@@ -246,6 +246,60 @@ describeWithDatabase('jobs (requires PostgreSQL)', () => {
 
       // 404, not 403: confirming the id exists would already leak information.
       expect(response.status).toBe(404);
+    });
+
+    it('can reuse a job configuration in a new submission without changing its history', async () => {
+      const { id, token } = await student();
+      const { id: workerId } = await createWorker(prisma);
+      const image = await prisma.image.findUniqueOrThrow({ where: { name: 'alpine:3' } });
+      const finishedAt = new Date();
+      const startedAt = new Date(finishedAt.getTime() - 1000);
+      const original = await prisma.job.create({
+        data: {
+          userId: id,
+          imageId: image.id,
+          command: validSubmission.command,
+          cpu: 2.5,
+          memoryMb: 1024,
+          timeoutS: 120,
+          status: 'SUCCEEDED',
+          attemptCount: 1,
+          startedAt,
+          finishedAt,
+          attempts: {
+            create: { attemptNo: 1, workerId, status: 'SUCCEEDED', exitCode: 0, startedAt, finishedAt },
+          },
+          events: {
+            create: { type: 'LOG', attemptNo: 1, stream: 'STDOUT', message: 'original output', timestamp: finishedAt },
+          },
+        },
+        include: { attempts: true, events: true },
+      });
+      const { body: detail, status } = await request(app.getHttpServer())
+        .get(`/jobs/${original.id}`)
+        .set('Authorization', `Bearer ${token}`);
+      expect(status).toBe(200);
+
+      const { image: imageName, command, cpu, memory_mb, timeout_s } = detail;
+      const copied = await request(app.getHttpServer())
+        .post('/jobs')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ image: imageName, command, cpu, memory_mb, timeout_s });
+
+      expect(copied.status).toBe(202);
+      expect(copied.body.job_id).not.toBe(original.id);
+      const clone = await prisma.job.findUniqueOrThrow({
+        where: { id: copied.body.job_id },
+        include: { attempts: true },
+      });
+      expect(clone).toMatchObject({
+        userId: id, imageId: image.id, command, status: 'QUEUED', attempts: [],
+        cpu: original.cpu, memoryMb: original.memoryMb, timeoutS: original.timeoutS,
+      });
+      expect(await prisma.job.findUniqueOrThrow({
+        where: { id: original.id },
+        include: { attempts: true, events: true },
+      })).toEqual(original);
     });
 
     it('rejects a malformed job id before querying', async () => {

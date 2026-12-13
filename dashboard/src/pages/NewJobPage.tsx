@@ -1,14 +1,15 @@
-import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router';
+import { useEffect, useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router';
 import { ApiError } from '../api/client';
 import { useCatalogImagesQuery } from '../api/catalog';
-import { useSubmitJobMutation } from '../api/jobs';
+import { useJobQuery, useSubmitJobMutation } from '../api/jobs';
+import type { JobDetailResponse } from '../api/types';
 import { ResourceInputs } from '../components/ResourceInputs';
 import type { ResourceErrors } from '../components/ResourceInputs';
 import { JOB_TEMPLATES, MAX_SCRIPT_LENGTH } from '../lib/constants';
 import { shortDigest } from '../lib/format';
 import { cx } from '../lib/cx';
-import { clearJobDraft, DEFAULT_JOB_FORM, readJobDraft, saveJobDraft } from '../lib/jobDraft';
+import { clearJobDraft, DEFAULT_JOB_FORM, readJobDraft, restoreJobFormValues, saveJobDraft } from '../lib/jobDraft';
 import type { JobFormValues } from '../lib/jobDraft';
 import { useAuth } from '../state/auth';
 
@@ -26,17 +27,63 @@ import { useAuth } from '../state/auth';
  */
 export function NewJobPage() {
   const { user } = useAuth();
-  return user ? <NewJobForm key={user.id} userId={user.id} /> : null;
+  const [params] = useSearchParams();
+  const copyId = user ? params.get('copy') ?? '' : '';
+  const source = useJobQuery(copyId);
+  if (!user) return null;
+  if (copyId && source.isPending) {
+    return <p role="status" className="px-4 py-6 text-sm text-ink-faint sm:px-6">Loading job to copy…</p>;
+  }
+  const job = copyId && !source.isError ? source.data : undefined;
+  const copyFrom = job && (user.role === 'ADMIN' || job.owner.id === user.id) ? job : undefined;
+  return (
+    <NewJobForm
+      key={user.id}
+      userId={user.id}
+      copyFrom={copyFrom}
+      copyFailed={Boolean(copyId && !copyFrom)}
+    />
+  );
 }
 
-function NewJobForm({ userId }: { userId: string }) {
+function copiedJobValues(job: JobDetailResponse): JobFormValues {
+  const command = job.command ?? [];
+  const [executable, option, inlineScript] = command;
+  let script = '';
+  if ((executable === 'sh' || executable === '/bin/sh') && option === '-c' && command.length === 3) {
+    script = inlineScript ?? '';
+  } else if (executable) {
+    // Preserve the separate arguments from API clients that submit container argv.
+    script = `exec ${command.map((argument) => `'${argument.replaceAll("'", "'\\''")}'`).join(' ')}`;
+  }
+  return restoreJobFormValues({
+    script, image: job.image, cpu: String(job.cpu), memoryMb: String(job.memory_mb), timeoutS: String(job.timeout_s),
+  });
+}
+
+function NewJobForm({ userId, copyFrom, copyFailed }: {
+  userId: string;
+  copyFrom: JobDetailResponse | undefined;
+  copyFailed: boolean;
+}) {
   const navigate = useNavigate();
   const images = useCatalogImagesQuery();
   const submit = useSubmitJobMutation();
 
-  const [draft, setDraft] = useState(() => readJobDraft(userId));
+  const copy = useMemo(() => copyFrom ? copiedJobValues(copyFrom) : null, [copyFrom]);
+  const [restoredDraft] = useState(() => readJobDraft(userId));
+  const [draft, setDraft] = useState(restoredDraft ?? copy);
   const [formError, setFormError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<ResourceErrors>({});
+  const copyConflict = copy && restoredDraft;
+
+  useEffect(() => {
+    if (copy && !restoredDraft) {
+      saveJobDraft(userId, copy);
+      void navigate('/jobs/new', { replace: true });
+    }
+  }, [copy, restoredDraft, userId, navigate]);
+
   const values = draft ?? DEFAULT_JOB_FORM;
   const { image: selectedImage, script, cpu, memoryMb, timeoutS } = values;
 
@@ -61,7 +108,7 @@ function NewJobForm({ userId }: { userId: string }) {
   const scriptLength = script.length;
   const scriptTooLong = scriptLength > MAX_SCRIPT_LENGTH;
 
-  const canSubmit = imageApproved && script.trim().length > 0 && !scriptTooLong && !submit.isPending;
+  const canSubmit = imageApproved && script.trim().length > 0 && !scriptTooLong && !submit.isPending && !copyConflict;
 
   const handleSubmit = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault();
@@ -88,6 +135,7 @@ function NewJobForm({ userId }: { userId: string }) {
       if (form.isConnected) navigate(`/jobs/${response.job_id}`);
     } catch (caught) {
       if (caught instanceof ApiError) {
+        if (caught.code === 'IMAGE_NOT_ALLOWED') void images.refetch();
         setFieldErrors({
           cpu: caught.detailFor('cpu'),
           memory_mb: caught.detailFor('memory_mb'),
@@ -114,8 +162,28 @@ function NewJobForm({ userId }: { userId: string }) {
       <div className="w-full max-w-[760px]">
         <h1 className="text-2xl font-semibold tracking-tight text-ink">Submit a job</h1>
 
+        {copyConflict ? (
+          <div className="mt-4 space-y-2 text-sm text-ink-muted">
+            <p>You already have a draft. Replace it with the copied job or keep working on it.</p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className="ui-button ui-button-secondary" onClick={() => {
+                updateDraft(copy);
+                void navigate('/jobs/new', { replace: true });
+              }}>
+                Replace draft
+              </button>
+              <button type="button" className="ui-button ui-button-secondary" onClick={() => void navigate('/jobs/new', { replace: true })}>
+                Keep draft
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {copyFailed ? (
+          <p role="alert" className="mt-4 text-sm text-failure">Could not load the job to copy.</p>
+        ) : null}
+
         <form onSubmit={handleSubmit} className="mt-6 flex flex-col">
-          <fieldset disabled={submit.isPending} className="min-w-0">
+          <fieldset disabled={submit.isPending || Boolean(copyConflict)} className="min-w-0">
             {/* IMAGE ---------------------------------------------------------- */}
             <Section label="Image">
               <label htmlFor="image" className="sr-only">
