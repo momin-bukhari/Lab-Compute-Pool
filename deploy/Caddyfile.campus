@@ -1,0 +1,39 @@
+{
+	admin off
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+	}
+}
+
+{$CAMPUS_HOST} {
+	tls /etc/caddy/tls/fullchain.pem /etc/caddy/tls/privkey.pem
+
+	# NestJS serves API routes at the root. Both clients use /api at the gateway.
+	handle_path /api/* {
+		handle /workers/* {
+			reverse_proxy api:3000 {
+				health_uri /health/ready
+				health_interval 10s
+				health_timeout 2s
+			}
+		}
+
+		handle {
+			# Caddy flushes text/event-stream responses immediately, including job logs.
+			reverse_proxy api:3000 {
+				health_uri /health/ready
+				health_interval 10s
+				health_timeout 2s
+			}
+		}
+	}
+
+	handle /api {
+		respond 404
+	}
+
+	handle {
+		reverse_proxy dashboard:80
+	}
+}

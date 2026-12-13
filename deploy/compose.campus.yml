@@ -1,0 +1,84 @@
+name: labpool-campus
+
+services:
+  caddy:
+    image: ${CAMPUS_CADDY_IMAGE:?Set the pinned Caddy image}
+    restart: unless-stopped
+    depends_on:
+      - api
+      - dashboard
+    environment:
+      CAMPUS_HOST: ${CAMPUS_HOST:?Set the campus DNS hostname}
+    ports:
+      - '${CAMPUS_BIND_IP:?Set the campus VM address}:443:443'
+    volumes:
+      - ./Caddyfile.campus:/etc/caddy/Caddyfile:ro
+      - type: bind
+        source: ${CAMPUS_TLS_DIR:?Set the TLS certificate directory}
+        target: /etc/caddy/tls
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - edge
+
+  dashboard:
+    image: ${CAMPUS_DASHBOARD_IMAGE:?Set the pinned dashboard image}
+    restart: unless-stopped
+    depends_on:
+      - api
+    networks:
+      - edge
+
+  api:
+    image: ${CAMPUS_API_IMAGE:?Set the pinned API runtime image}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: '3000'
+      DATABASE_URL: ${CAMPUS_DATABASE_URL:?Set the runtime database URL}
+      JWT_SECRET: ${CAMPUS_JWT_SECRET:?Set the campus JWT secret}
+      WORKER_TOKEN_PEPPER: ${CAMPUS_WORKER_TOKEN_PEPPER:?Set the campus worker token pepper}
+    networks:
+      - edge
+      - data
+
+  migrate:
+    image: ${CAMPUS_MIGRATION_IMAGE:?Set the pinned API build-stage image}
+    profiles: [ops]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ['npm', 'run', 'prisma:deploy']
+    environment:
+      DATABASE_URL: ${CAMPUS_MIGRATION_DATABASE_URL:?Set the migration database URL}
+    networks:
+      - data
+
+  postgres:
+    image: ${CAMPUS_POSTGRES_IMAGE:?Set the pinned PostgreSQL 16 image}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: labpool
+      POSTGRES_USER: ${CAMPUS_POSTGRES_USER:?Set the PostgreSQL bootstrap user}
+      POSTGRES_PASSWORD: ${CAMPUS_POSTGRES_PASSWORD:?Set the PostgreSQL bootstrap password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks:
+      - data
+
+networks:
+  edge: {}
+  data:
+    internal: true
+
+volumes:
+  postgres_data:

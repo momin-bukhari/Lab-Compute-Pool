@@ -40,6 +40,7 @@ worker/bin/
 **/.env.*
 !.env.example
 !**/.env.example
+.env.demo
 
 # Local database and key material
 *.pem
