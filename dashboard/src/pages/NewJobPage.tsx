@@ -5,16 +5,12 @@ import { useCatalogImagesQuery } from '../api/catalog';
 import { useSubmitJobMutation } from '../api/jobs';
 import { ResourceInputs } from '../components/ResourceInputs';
 import type { ResourceErrors } from '../components/ResourceInputs';
-import {
-  DEFAULT_CPU,
-  DEFAULT_MEMORY_MB,
-  DEFAULT_SCRIPT,
-  DEFAULT_TIMEOUT_S,
-  JOB_TEMPLATES,
-  MAX_SCRIPT_LENGTH,
-} from '../lib/constants';
+import { JOB_TEMPLATES, MAX_SCRIPT_LENGTH } from '../lib/constants';
 import { shortDigest } from '../lib/format';
 import { cx } from '../lib/cx';
+import { clearJobDraft, DEFAULT_JOB_FORM, readJobDraft, saveJobDraft } from '../lib/jobDraft';
+import type { JobFormValues } from '../lib/jobDraft';
+import { useAuth } from '../state/auth';
 
 /**
  * The submit form.
@@ -29,30 +25,43 @@ import { cx } from '../lib/cx';
  * than after the fact.
  */
 export function NewJobPage() {
+  const { user } = useAuth();
+  return user ? <NewJobForm key={user.id} userId={user.id} /> : null;
+}
+
+function NewJobForm({ userId }: { userId: string }) {
   const navigate = useNavigate();
   const images = useCatalogImagesQuery();
   const submit = useSubmitJobMutation();
 
-  const [selectedImage, setSelectedImage] = useState<string | null>(null);
-  const [script, setScript] = useState(DEFAULT_SCRIPT);
-  const [cpu, setCpu] = useState(String(DEFAULT_CPU));
-  const [memoryMb, setMemoryMb] = useState(String(DEFAULT_MEMORY_MB));
-  const [timeoutS, setTimeoutS] = useState(String(DEFAULT_TIMEOUT_S));
+  const [draft, setDraft] = useState(() => readJobDraft(userId));
   const [formError, setFormError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<ResourceErrors>({});
+  const values = draft ?? DEFAULT_JOB_FORM;
+  const { image: selectedImage, script, cpu, memoryMb, timeoutS } = values;
 
-  // The first allow-listed image is selected until the student chooses one.
-  // Deriving it rather than storing it means the picker is correct the moment
-  // the catalog arrives, without an effect that writes state after a render.
   const availableImages = images.data?.items;
-  const image = availableImages?.find((item) => item.name === selectedImage)?.name
-    ?? availableImages?.[0]?.name
-    ?? '';
+  const image = selectedImage ?? availableImages?.[0]?.name ?? '';
+  const imageApproved = availableImages?.some((item) => item.name === image) ?? false;
+  const imageUnavailable = Boolean(selectedImage && availableImages && !imageApproved);
+
+  const updateDraft = (changes: Partial<JobFormValues>) => {
+    const next = { ...values, image: image || null, ...changes };
+    setDraft(next);
+    saveJobDraft(userId, next);
+  };
+
+  const discardDraft = () => {
+    clearJobDraft(userId);
+    setDraft(null);
+    setFormError(null);
+    setFieldErrors({});
+  };
 
   const scriptLength = script.length;
   const scriptTooLong = scriptLength > MAX_SCRIPT_LENGTH;
 
-  const canSubmit = Boolean(image) && script.trim().length > 0 && !scriptTooLong && !submit.isPending;
+  const canSubmit = imageApproved && script.trim().length > 0 && !scriptTooLong && !submit.isPending;
 
   const handleSubmit = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault();
@@ -62,6 +71,8 @@ export function NewJobPage() {
 
     setFormError(null);
     setFieldErrors({});
+    const form = event.currentTarget;
+    const savedAtSubmit = readJobDraft(userId);
 
     try {
       const response = await submit.mutateAsync({
@@ -71,7 +82,10 @@ export function NewJobPage() {
         memory_mb: Number(memoryMb),
         timeout_s: Number(timeoutS),
       });
-      navigate(`/jobs/${response.job_id}`);
+      if (JSON.stringify(readJobDraft(userId)) === JSON.stringify(savedAtSubmit)) {
+        clearJobDraft(userId);
+      }
+      if (form.isConnected) navigate(`/jobs/${response.job_id}`);
     } catch (caught) {
       if (caught instanceof ApiError) {
         setFieldErrors({
@@ -101,149 +115,159 @@ export function NewJobPage() {
         <h1 className="text-2xl font-semibold tracking-tight text-ink">Submit a job</h1>
 
         <form onSubmit={handleSubmit} className="mt-6 flex flex-col">
-          {/* IMAGE ---------------------------------------------------------- */}
-          <Section label="Image">
-            <label htmlFor="image" className="sr-only">
-              Image
-            </label>
-            <select
-              id="image"
-              name="image"
-              value={image}
-              onChange={(event) => setSelectedImage(event.target.value)}
-              disabled={images.isLoading || imageOptions.length === 0}
-              aria-describedby="image-note"
-              className="ui-field w-full max-w-[420px] font-mono disabled:text-ink-faint"
-            >
-              {imageOptions.length === 0 ? (
-                <option value="">
-                  {images.isPending ? 'Loading images…' : 'No allow-listed image'}
-                </option>
-              ) : (
-                imageOptions.map((option) => (
-                  <option key={option.name} value={option.name}>
-                    {option.label}
-                  </option>
-                ))
-              )}
-            </select>
-            {images.isError ? (
-              <p role="alert" className="mt-2 text-xs text-failure">
-                Could not load images.{' '}
-                <button type="button" className="underline" onClick={() => void images.refetch()}>
-                  Try again
-                </button>
-              </p>
-            ) : null}
-            <p id="image-note" className="mt-2 text-xs text-ink-faint">
-              Jobs run with no network access. Every dependency must already be inside the image.
-            </p>
-          </Section>
-
-          {/* SOURCE -------------------------------------------------------- */}
-          <Section label="Source">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 sm:flex-nowrap">
-              <SegmentedControl
-                label="Source files"
-                options={[
-                  { value: 'none', label: 'No source files' },
-                  { value: 'archive', label: 'Upload archive', disabled: true },
-                ]}
-                value="none"
-                onChange={() => undefined}
-              />
-              <span className="text-xs text-ink-faint">
-                Archive upload is not available in this version. The script below is the whole job.
-              </span>
-            </div>
-          </Section>
-
-          {/* COMMAND ------------------------------------------------------- */}
-          <Section label="Command">
-            <label htmlFor="job-template" className="mb-1 block text-xs font-medium text-ink-muted">
-              Job template
-            </label>
-            <select
-              id="job-template"
-              value=""
-              onChange={(event) => {
-                const template = JOB_TEMPLATES.find((item) => item.label === event.target.value);
-                if (template && template.script !== script &&
-                    (script.length === 0 || window.confirm('Replace the current script with this template?'))) {
-                  setScript(template.script);
-                }
-              }}
-              className="ui-field mb-3 w-full max-w-[420px]"
-            >
-              <option value="">Choose a template…</option>
-              {JOB_TEMPLATES.map(({ label }) => <option key={label}>{label}</option>)}
-            </select>
-            <label htmlFor="script" className="sr-only">
-              Script
-            </label>
-            <textarea
-              id="script"
-              name="script"
-              rows={8}
-              spellCheck={false}
-              value={script}
-              onChange={(event) => setScript(event.target.value)}
-              aria-invalid={scriptTooLong}
-              aria-describedby={scriptTooLong ? 'script-limit' : 'script-length'}
-              className="ui-field transcript block w-full resize-y"
-            />
-
-            <div className="mt-2 flex justify-end">
-              <span
-                id="script-length"
-                className={cx(
-                  'py-1 font-mono text-xs tabular-nums',
-                  scriptTooLong ? 'text-failure' : 'text-ink-faint',
-                )}
+          <fieldset disabled={submit.isPending} className="min-w-0">
+            {/* IMAGE ---------------------------------------------------------- */}
+            <Section label="Image">
+              <label htmlFor="image" className="sr-only">
+                Image
+              </label>
+              <select
+                id="image"
+                name="image"
+                value={image}
+                onChange={(event) => updateDraft({ image: event.target.value })}
+                disabled={images.isLoading || imageOptions.length === 0}
+                aria-invalid={imageUnavailable}
+                aria-describedby={imageUnavailable ? 'image-unavailable image-note' : 'image-note'}
+                className="ui-field w-full max-w-[420px] font-mono disabled:text-ink-faint"
               >
-                {scriptLength} / {MAX_SCRIPT_LENGTH}
-                <span className="sr-only"> characters</span>
-              </span>
-            </div>
-            {scriptTooLong ? (
-              <p id="script-limit" className="mt-2 text-xs text-failure">
-                Shorten the script to {MAX_SCRIPT_LENGTH} characters or fewer.
+                {imageUnavailable ? <option value={image} disabled>{image} (unavailable)</option> : null}
+                {imageOptions.length === 0 && !imageUnavailable ? (
+                  <option value="">
+                    {images.isPending ? 'Loading images…' : 'No allow-listed image'}
+                  </option>
+                ) : (
+                  imageOptions.map((option) => (
+                    <option key={option.name} value={option.name}>
+                      {option.label}
+                    </option>
+                  ))
+                )}
+              </select>
+              {imageUnavailable ? (
+                <p id="image-unavailable" role="alert" className="mt-2 text-xs text-failure">
+                  Choose an approved image before submitting this job.
+                </p>
+              ) : null}
+              {images.isError ? (
+                <p role="alert" className="mt-2 text-xs text-failure">
+                  Could not load images.{' '}
+                  <button type="button" className="underline" onClick={() => void images.refetch()}>
+                    Try again
+                  </button>
+                </p>
+              ) : null}
+              <p id="image-note" className="mt-2 text-xs text-ink-faint">
+                Jobs run with no network access. Every dependency must already be inside the image.
+              </p>
+            </Section>
+
+            {/* SOURCE -------------------------------------------------------- */}
+            <Section label="Source">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 sm:flex-nowrap">
+                <SegmentedControl
+                  label="Source files"
+                  options={[
+                    { value: 'none', label: 'No source files' },
+                    { value: 'archive', label: 'Upload archive', disabled: true },
+                  ]}
+                  value="none"
+                  onChange={() => undefined}
+                />
+                <span className="text-xs text-ink-faint">
+                  Archive upload is not available in this version. The script below is the whole job.
+                </span>
+              </div>
+            </Section>
+
+            {/* COMMAND ------------------------------------------------------- */}
+            <Section label="Command">
+              <label htmlFor="job-template" className="mb-1 block text-xs font-medium text-ink-muted">
+                Job template
+              </label>
+              <select
+                id="job-template"
+                value=""
+                onChange={(event) => {
+                  const template = JOB_TEMPLATES.find((item) => item.label === event.target.value);
+                  if (template && template.script !== script &&
+                      (script.length === 0 || window.confirm('Replace the current script with this template?'))) {
+                    updateDraft({ script: template.script });
+                  }
+                }}
+                className="ui-field mb-3 w-full max-w-[420px]"
+              >
+                <option value="">Choose a template…</option>
+                {JOB_TEMPLATES.map(({ label }) => <option key={label}>{label}</option>)}
+              </select>
+              <label htmlFor="script" className="sr-only">
+                Script
+              </label>
+              <textarea
+                id="script"
+                name="script"
+                rows={8}
+                spellCheck={false}
+                value={script}
+                onChange={(event) => updateDraft({ script: event.target.value })}
+                aria-invalid={scriptTooLong}
+                aria-describedby={scriptTooLong ? 'script-limit' : 'script-length'}
+                className="ui-field transcript block w-full resize-y"
+              />
+
+              <div className="mt-2 flex justify-end">
+                <span
+                  id="script-length"
+                  className={cx(
+                    'py-1 font-mono text-xs tabular-nums',
+                    scriptTooLong ? 'text-failure' : 'text-ink-faint',
+                  )}
+                >
+                  {scriptLength} / {MAX_SCRIPT_LENGTH}
+                  <span className="sr-only"> characters</span>
+                </span>
+              </div>
+              {scriptTooLong ? (
+                <p id="script-limit" className="mt-2 text-xs text-failure">
+                  Shorten the script to {MAX_SCRIPT_LENGTH} characters or fewer.
+                </p>
+              ) : null}
+            </Section>
+
+            {/* RESOURCES ----------------------------------------------------- */}
+            <Section label="Resources">
+              <ResourceInputs
+                values={{ cpu, memoryMb, timeoutS }}
+                onChange={updateDraft}
+                errors={fieldErrors}
+              />
+              <p className="mt-3 text-xs text-ink-faint">
+                The pool schedules whole jobs. A job waits for a machine with room for its entire
+                request, so a large request waits longer than a small one.
+              </p>
+            </Section>
+
+            {formError ? (
+              <p role="alert" className="mt-4 text-sm text-failure">
+                {formError}
               </p>
             ) : null}
-          </Section>
 
-          {/* RESOURCES ----------------------------------------------------- */}
-          <Section label="Resources">
-            <ResourceInputs
-              values={{ cpu, memoryMb, timeoutS }}
-              onChange={(values) => {
-                setCpu(values.cpu);
-                setMemoryMb(values.memoryMb);
-                setTimeoutS(values.timeoutS);
-              }}
-              errors={fieldErrors}
-            />
-            <p className="mt-3 text-xs text-ink-faint">
-              The pool schedules whole jobs. A job waits for a machine with room for its entire
-              request, so a large request waits longer than a small one.
-            </p>
-          </Section>
-
-          {formError ? (
-            <p role="alert" className="mt-4 text-sm text-failure">
-              {formError}
-            </p>
-          ) : null}
-
-          <div className="mt-2 border-t border-hairline pt-4">
-            <button
-              type="submit"
-              disabled={!canSubmit}
-              className="ui-button ui-button-primary max-sm:w-full"
-            >
-              {submit.isPending ? 'Submitting…' : 'Submit job'}
-            </button>
-          </div>
+            <div className="mt-2 flex flex-wrap gap-2 border-t border-hairline pt-4">
+              <button
+                type="submit"
+                disabled={!canSubmit}
+                className="ui-button ui-button-primary max-sm:w-full"
+              >
+                {submit.isPending ? 'Submitting…' : 'Submit job'}
+              </button>
+              {draft ? (
+                <button type="button" onClick={discardDraft} className="ui-button ui-button-secondary max-sm:w-full">
+                  Discard draft
+                </button>
+              ) : null}
+            </div>
+          </fieldset>
         </form>
       </div>
     </div>
