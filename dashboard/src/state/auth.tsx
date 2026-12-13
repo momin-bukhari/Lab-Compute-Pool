@@ -1,8 +1,8 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { fetchCurrentUser, login as loginRequest, logout as logoutRequest } from '../api/auth';
-import { clearStoredToken, getStoredToken, UNAUTHORIZED_EVENT } from '../api/client';
+import { clearStoredToken, getStoredToken, storeToken, TOKEN_STORAGE_KEY, UNAUTHORIZED_EVENT } from '../api/client';
 import type { PublicUser } from '../api/types';
 
 /**
@@ -20,6 +20,7 @@ export type AuthStatus = 'loading' | 'authenticated' | 'anonymous';
 interface AuthContextValue {
   /** The signed-in account, or null when there is none. */
   user: PublicUser | null;
+  sessionToken: string | null;
   /** Whether the session is still being established. */
   status: AuthStatus;
   /** Signs in and stores the session. */
@@ -31,84 +32,83 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<PublicUser | null>(null);
-  const [status, setStatus] = useState<AuthStatus>('loading');
+  const [session, setSession] = useState<{ user: PublicUser; token: string } | null>();
   const queryClient = useQueryClient();
+  const generation = useRef(0);
 
-  // Establish the session on boot.
   useEffect(() => {
-    let cancelled = false;
-
-    const restore = async (): Promise<void> => {
-      if (!getStoredToken()) {
-        if (!cancelled) {
-          setStatus('anonymous');
-        }
-        return;
-      }
+    const invalidateSession = () => ++generation.current;
+    const restore = async () => {
+      const request = invalidateSession();
+      const token = getStoredToken();
+      queryClient.clear();
+      setSession(token ? undefined : null);
+      if (!token) return;
 
       try {
-        const profile = await fetchCurrentUser();
-        if (!cancelled) {
-          setUser(profile);
-          setStatus('authenticated');
+        const user = await fetchCurrentUser(token);
+        if (request === generation.current && token === getStoredToken()) {
+          setSession({ user, token });
         }
       } catch {
-        // The token was rejected. The client has already cleared it.
-        if (!cancelled) {
-          setUser(null);
-          setStatus('anonymous');
-        }
+        if (request === generation.current) setSession(null);
       }
     };
 
+    const handleStorage = (event: StorageEvent) => {
+      // A null key means another tab cleared all storage.
+      if (event.key === TOKEN_STORAGE_KEY || event.key === null) void restore();
+    };
+
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener(UNAUTHORIZED_EVENT, restore);
     void restore();
-
     return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  // A 401 from any request ends the session everywhere, not only on the page
-  // that happened to make the request.
-  useEffect(() => {
-    const handleUnauthorized = (): void => {
-      clearStoredToken();
-      setUser(null);
-      setStatus('anonymous');
-      void queryClient.clear();
-    };
-
-    window.addEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
-    return () => {
-      window.removeEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
+      invalidateSession();
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener(UNAUTHORIZED_EVENT, restore);
     };
   }, [queryClient]);
 
   const signIn = useCallback(
     async (email: string, password: string): Promise<void> => {
+      const previous = getStoredToken();
+      const request = generation.current;
       const response = await loginRequest(email, password);
-      // A new session must not see the previous one's cached data.
+      if (request !== generation.current || previous !== getStoredToken()) {
+        throw new Error('Session changed during sign-in');
+      }
+      generation.current++;
+      storeToken(response.access_token);
       queryClient.clear();
-      setUser(response.user);
-      setStatus('authenticated');
+      setSession({ user: response.user, token: response.access_token });
     },
     [queryClient],
   );
 
   const signOut = useCallback(async (): Promise<void> => {
+    if (!session || session.token !== getStoredToken()) return;
+    const request = ++generation.current;
     try {
-      await logoutRequest();
+      await logoutRequest(session.token);
     } finally {
-      queryClient.clear();
-      setUser(null);
-      setStatus('anonymous');
+      if (request === generation.current && session.token === getStoredToken()) {
+        clearStoredToken();
+        queryClient.clear();
+        setSession(null);
+      }
     }
-  }, [queryClient]);
+  }, [queryClient, session]);
 
   const value = useMemo<AuthContextValue>(
-    () => ({ user, status, signIn, signOut }),
-    [user, status, signIn, signOut],
+    () => ({
+      user: session?.user ?? null,
+      sessionToken: session?.token ?? null,
+      status: session === undefined ? 'loading' : session ? 'authenticated' : 'anonymous',
+      signIn,
+      signOut,
+    }),
+    [session, signIn, signOut],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

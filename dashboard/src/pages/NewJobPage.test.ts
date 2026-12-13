@@ -21,7 +21,7 @@ vi.mock('../api/jobs', () => ({
   useSubmitJobMutation: () => ({ mutateAsync: submit, isPending: false }),
 }));
 
-vi.mock('../state/auth', () => ({ useAuth: () => ({ user: session }) }));
+vi.mock('../state/auth', () => ({ useAuth: () => ({ user: session, sessionToken: null }) }));
 
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;

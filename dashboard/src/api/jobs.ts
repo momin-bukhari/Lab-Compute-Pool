@@ -69,8 +69,9 @@ export interface SubmitJobInput {
 }
 
 /** Submits a job. */
-export async function submitJob(input: SubmitJobInput): Promise<SubmitJobResponse> {
-  return apiFetch<SubmitJobResponse>('/jobs', { method: 'POST', body: input });
+export async function submitJob(input: SubmitJobInput, token: string | null): Promise<SubmitJobResponse> {
+  if (!token || token !== getStoredToken()) throw new Error('Session changed before submission');
+  return apiFetch<SubmitJobResponse>('/jobs', { method: 'POST', body: input, token });
 }
 
 /**
@@ -146,12 +147,13 @@ export function useJobQuery(jobId: string) {
 }
 
 /** Submits a job and moves the browser to the new job's page. */
-export function useSubmitJobMutation() {
+export function useSubmitJobMutation(sessionToken: string | null) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (input: SubmitJobInput) => submitJob(input),
+    mutationFn: (input: SubmitJobInput) => submitJob(input, sessionToken),
     onSuccess: () => {
+      if (sessionToken !== getStoredToken()) return;
       // The list and the queue depth both changed, so both are stale.
       void queryClient.invalidateQueries({ queryKey: ['jobs'] });
     },

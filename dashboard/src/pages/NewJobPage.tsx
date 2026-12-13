@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
-import { ApiError } from '../api/client';
+import { ApiError, getStoredToken } from '../api/client';
 import { useCatalogImagesQuery } from '../api/catalog';
 import { useJobQuery, useSubmitJobMutation } from '../api/jobs';
 import type { JobDetailResponse } from '../api/types';
@@ -68,7 +68,8 @@ function NewJobForm({ userId, copyFrom, copyFailed }: {
 }) {
   const navigate = useNavigate();
   const images = useCatalogImagesQuery();
-  const submit = useSubmitJobMutation();
+  const { sessionToken } = useAuth();
+  const submit = useSubmitJobMutation(sessionToken);
 
   const copy = useMemo(() => copyFrom ? copiedJobValues(copyFrom) : null, [copyFrom]);
   const [restoredDraft] = useState(() => readJobDraft(userId));
@@ -129,11 +130,13 @@ function NewJobForm({ userId, copyFrom, copyFailed }: {
         memory_mb: Number(memoryMb),
         timeout_s: Number(timeoutS),
       });
+      if (sessionToken !== getStoredToken()) return;
       if (JSON.stringify(readJobDraft(userId)) === JSON.stringify(savedAtSubmit)) {
         clearJobDraft(userId);
       }
       if (form.isConnected) navigate(`/jobs/${response.job_id}`);
     } catch (caught) {
+      if (!form.isConnected || sessionToken !== getStoredToken()) return;
       if (caught instanceof ApiError) {
         if (caught.code === 'IMAGE_NOT_ALLOWED') void images.refetch();
         setFieldErrors({
