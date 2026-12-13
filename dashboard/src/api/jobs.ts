@@ -27,14 +27,15 @@ export interface ListJobsParams {
   limit?: number;
   offset?: number;
   status?: JobStatus;
+  search?: string;
 }
 
 /**
  * Lists jobs.
  *
- * @param params paging and an optional status filter.
+ * @param params paging and optional status and job ID filters.
  */
-export async function listJobs(params: ListJobsParams = {}): Promise<JobListResponse> {
+export async function listJobs(params: ListJobsParams = {}, signal?: AbortSignal): Promise<JobListResponse> {
   const query = new URLSearchParams();
   if (params.limit !== undefined) {
     query.set('limit', String(params.limit));
@@ -45,9 +46,12 @@ export async function listJobs(params: ListJobsParams = {}): Promise<JobListResp
   if (params.status !== undefined) {
     query.set('status', params.status);
   }
+  if (params.search) {
+    query.set('search', params.search);
+  }
 
   const suffix = query.toString();
-  return apiFetch<JobListResponse>(`/jobs${suffix ? `?${suffix}` : ''}`);
+  return apiFetch<JobListResponse>(`/jobs${suffix ? `?${suffix}` : ''}`, { signal: signal ?? null });
 }
 
 /** Reads one job with its attempt history. */
@@ -86,10 +90,11 @@ export async function cancelJob(jobId: string): Promise<void> {
  * running job. A list of finished jobs is static, so continuing to poll it
  * would spend the rate limit for nothing.
  */
-export function useJobsQuery(params: ListJobsParams = {}) {
+export function useJobsQuery(params: ListJobsParams = {}, enabled = true) {
   return useQuery({
     queryKey: ['jobs', params],
-    queryFn: () => listJobs(params),
+    queryFn: ({ signal }) => listJobs(params, signal),
+    enabled,
     refetchInterval: (query) => {
       const data = query.state.data;
       if (!data) {

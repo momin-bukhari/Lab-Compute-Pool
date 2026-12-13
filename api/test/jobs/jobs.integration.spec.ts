@@ -177,6 +177,64 @@ describeWithDatabase('jobs (requires PostgreSQL)', () => {
       expect(response.body.limit).toBe(2);
     });
 
+    it('searches IDs across pages and totals only matches visible to the caller', async () => {
+      const alice = await student('alice@test.local');
+      const bob = await student('bob@test.local');
+      const image = await prisma.image.findUniqueOrThrow({ where: { name: 'alpine:3' } });
+      const newestId = '33333333-bbbb-4333-8333-000000000003';
+      const latestMatch = '22222222-aaaa-4222-8222-000000000002';
+      const oldestMatch = '11111111-aaaa-4111-8111-000000000001';
+      const foreignMatch = '44444444-aaaa-4444-8444-000000000004';
+      const base = { imageId: image.id, command: validSubmission.command, cpu: 1, memoryMb: 512, timeoutS: 300 };
+      await prisma.job.createMany({
+        data: [
+          { ...base, id: newestId, userId: alice.id, submittedAt: new Date('2026-12-04') },
+          { ...base, id: latestMatch, userId: alice.id, submittedAt: new Date('2026-12-03') },
+          {
+            ...base, id: oldestMatch, userId: alice.id, submittedAt: new Date('2026-12-02'),
+            status: 'SUCCEEDED', finishedAt: new Date('2026-12-02'),
+          },
+          { ...base, id: foreignMatch, userId: bob.id, submittedAt: new Date('2026-12-05') },
+        ],
+      });
+      const list = (query: Record<string, string | number>) => request(app.getHttpServer())
+        .get('/jobs')
+        .query({ limit: 1, ...query })
+        .set('Authorization', `Bearer ${alice.token}`);
+
+      const unfiltered = await list({ search: '  ' });
+      expect(unfiltered.status).toBe(200);
+      expect(unfiltered.body).toMatchObject({ items: [{ job_id: newestId }], total: 3, limit: 1, offset: 0 });
+
+      const first = await list({ search: ' AAAA- ' });
+      expect(first.status).toBe(200);
+      expect(first.body).toMatchObject({ items: [{ job_id: latestMatch }], total: 2, limit: 1, offset: 0 });
+
+      const second = await list({ search: 'aaaa-', offset: 1 });
+      expect(second.status).toBe(200);
+      expect(second.body).toMatchObject({ items: [{ job_id: oldestMatch }], total: 2, limit: 1, offset: 1 });
+
+      const pastLast = await list({ search: 'aaaa-', offset: 2 });
+      expect(pastLast.status).toBe(200);
+      expect(pastLast.body).toEqual({ items: [], total: 2, limit: 1, offset: 2 });
+
+      const finished = await list({ search: 'AAAA-', status: 'succeeded' });
+      expect(finished.status).toBe(200);
+      expect(finished.body).toMatchObject({ items: [{ job_id: oldestMatch }], total: 1 });
+
+      const exact = await list({ search: oldestMatch.toUpperCase() });
+      expect(exact.status).toBe(200);
+      expect(exact.body).toMatchObject({ items: [{ job_id: oldestMatch }], total: 1 });
+
+      for (const search of [foreignMatch, 'cccc-', '%_']) {
+        const empty = await list({ search });
+        expect(empty.status).toBe(200);
+        expect(empty.body).toEqual({ items: [], total: 0, limit: 1, offset: 0 });
+      }
+      const anonymous = await request(app.getHttpServer()).get('/jobs').query({ search: 'aaaa-' });
+      expect(anonymous.status).toBe(401);
+    });
+
     it('rejects an oversized limit', async () => {
       const { token } = await student();
       const response = await request(app.getHttpServer())

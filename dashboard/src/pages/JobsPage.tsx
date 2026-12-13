@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { hostnameOf, useCatalogWorkersQuery } from '../api/catalog';
 import { useJobsQuery } from '../api/jobs';
@@ -24,6 +24,7 @@ import type { JobStatus, JobSummary } from '../api/types';
 
 /** The page size of the list. */
 const PAGE_SIZE = 50;
+const SEARCH_DELAY_MS = 300;
 
 /** The status filters offered above the table. */
 const FILTERS: Array<{ value: string; label: string; status?: JobStatus }> = [
@@ -36,32 +37,30 @@ const FILTERS: Array<{ value: string; label: string; status?: JobStatus }> = [
 ];
 
 export function JobsPage() {
-  // The filter and the page live in one piece of state, so changing the filter
-  // returns to the first page without an effect that has to correct the offset
-  // after a render.
-  const [view, setView] = useState({ filter: 'all', offset: 0 });
+  const [view, setView] = useState({ filter: 'all', offset: 0, search: '' });
   const [search, setSearch] = useState('');
+  const normalizedSearch = search.trim().toLowerCase();
+  const isDebouncing = normalizedSearch !== view.search;
+
+  useEffect(() => {
+    if (!isDebouncing) return;
+    const timer = window.setTimeout(() => {
+      setView((current) => ({ ...current, search: normalizedSearch, offset: 0 }));
+    }, SEARCH_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [isDebouncing, normalizedSearch]);
 
   const active = FILTERS.find((entry) => entry.value === view.filter);
   const jobs = useJobsQuery({
     limit: PAGE_SIZE,
     offset: view.offset,
     ...(active?.status ? { status: active.status } : {}),
-  });
+    ...(view.search ? { search: view.search } : {}),
+  }, !isDebouncing);
   const workers = useCatalogWorkersQuery();
 
-  const items = useMemo(() => jobs.data?.items ?? [], [jobs.data]);
+  const items = jobs.data?.items ?? [];
   const total = jobs.data?.total ?? 0;
-
-  // The search matches on the job id. It filters the page that is loaded, so
-  // the footer says as much when it is in use.
-  const visible = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    if (!query) {
-      return items;
-    }
-    return items.filter((job) => job.job_id.toLowerCase().includes(query));
-  }, [items, search]);
 
   // The clock behind the relative timestamps. It is a subscription rather than
   // a value read during render, so a re-render never observes a different
@@ -151,7 +150,6 @@ export function JobsPage() {
     },
   ];
 
-  const isFiltered = search.trim().length > 0;
   const firstRow = items.length > 0 ? view.offset + 1 : 0;
   const lastRow = items.length > 0 ? view.offset + items.length : 0;
 
@@ -170,7 +168,7 @@ export function JobsPage() {
           className="max-sm:grid max-sm:w-full max-sm:grid-cols-3"
           options={FILTERS.map((entry) => ({ value: entry.value, label: entry.label }))}
           value={view.filter}
-          onChange={(filter) => setView({ filter, offset: 0 })}
+          onChange={(filter) => setView((current) => ({ ...current, filter, offset: 0 }))}
         />
         <div className="w-full sm:w-auto">
           <label htmlFor="job-search" className="sr-only">
@@ -181,14 +179,18 @@ export function JobsPage() {
             type="search"
             placeholder="Search job id"
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
+            onChange={(event) => {
+              const next = event.target.value;
+              setSearch(next);
+              if (!next.trim()) setView((current) => ({ ...current, search: '', offset: 0 }));
+            }}
             className="ui-field w-full sm:w-[200px]"
           />
         </div>
       </div>
 
       <div className="mt-3 border-y border-hairline">
-        {jobs.isError ? (
+        {!isDebouncing && jobs.isError ? (
           <div className="flex flex-wrap items-center gap-3 px-3 py-3">
             <p role="alert" className="text-sm text-failure">
               {jobs.data ? 'Could not refresh jobs.' : 'Could not load jobs.'}
@@ -203,17 +205,19 @@ export function JobsPage() {
             </button>
           </div>
         ) : null}
-        {jobs.isPending ? (
-          <p role="status" className="px-3 py-6 text-sm text-ink-faint">Loading jobs.</p>
+        {isDebouncing || jobs.isPending ? (
+          <p role="status" className="px-3 py-6 text-sm text-ink-faint">
+            {normalizedSearch ? 'Searching jobs…' : 'Loading jobs.'}
+          </p>
         ) : null}
-        {jobs.data ? (
+        {!isDebouncing && jobs.data ? (
           <DataTable
             label="Jobs"
             columns={columns}
-            rows={visible}
+            rows={items}
             rowKey={(job) => job.job_id}
             empty={
-              total === 0 && view.filter === 'all' && !isFiltered ? (
+              total === 0 && view.filter === 'all' && !view.search ? (
                 <EmptyState
                   title="No jobs yet."
                   description="Submit a job to start using idle lab machines."
@@ -226,16 +230,12 @@ export function JobsPage() {
         ) : null}
       </div>
 
-      {jobs.data || view.offset > 0 ? (
+      {!isDebouncing && (jobs.data || view.offset > 0) ? (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
           <div className="min-w-0 wrap-anywhere">
             {jobs.data ? (
               <>
-                <p>
-                  {isFiltered
-                    ? `${visible.length} of ${items.length} rows on this page match “${search.trim()}”`
-                    : `Showing ${firstRow}–${lastRow} of ${total}`}
-                </p>
+                <p>Showing {firstRow}–{lastRow} of {total}</p>
                 <UpdatedAt timestamp={jobs.dataUpdatedAt} />
               </>
             ) : null}
