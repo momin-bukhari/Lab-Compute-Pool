@@ -111,14 +111,20 @@ export class JobsService {
    */
   async listJobs(
     caller: AuthenticatedUser,
-    options: { limit?: number; offset?: number; status?: string },
+    options: { limit?: number; offset?: number; status?: string; search?: string },
   ): Promise<{ items: JobSummary[]; total: number; limit: number; offset: number }> {
     const limit = clampLimit(options.limit);
     const offset = Math.max(0, options.offset ?? 0);
     const status = options.status as JobStatus | undefined;
     const ownerId = caller.role === UserRole.ADMIN ? null : caller.id;
+    const search = options.search?.trim().toLowerCase();
 
-    const { items, total } = await this.repository.listJobs({ ownerId, status, limit, offset });
+    // A UUID can only contain hexadecimal digits and hyphens.
+    if (search && !/^[a-f0-9-]{1,36}$/.test(search)) {
+      return { items: [], total: 0, limit, offset };
+    }
+
+    const { items, total } = await this.repository.listJobs({ ownerId, status, limit, offset, search });
 
     return {
       items: items.map((job) => this.toSummary(job)),

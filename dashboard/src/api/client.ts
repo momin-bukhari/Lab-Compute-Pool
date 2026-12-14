@@ -129,7 +129,7 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
   });
 
   if (!response.ok) {
-    throw await readApiError(response);
+    throw await readApiError(response, effectiveToken);
   }
 
   // 204 No Content is the answer to a cancel and to a logout.
@@ -151,7 +151,7 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
  * Exported because the SSE reader bypasses `apiFetch` and has to produce the
  * same error type for a failed stream handshake.
  */
-export async function readApiError(response: Response): Promise<ApiError> {
+export async function readApiError(response: Response, token: string | null): Promise<ApiError> {
   let code = 'UNKNOWN';
   let message = `The request failed with status ${response.status}`;
   let details: ApiErrorDetail[] = [];
@@ -175,7 +175,7 @@ export async function readApiError(response: Response): Promise<ApiError> {
     // The body was not the documented envelope. Keep the generic message.
   }
 
-  if (response.status === 401) {
+  if (response.status === 401 && token === getStoredToken()) {
     // The session is gone as far as the server is concerned. Clear it here so
     // no other request keeps presenting a token the API has rejected.
     clearStoredToken();

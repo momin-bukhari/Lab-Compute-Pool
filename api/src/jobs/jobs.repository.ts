@@ -130,6 +130,7 @@ export class JobsRepository {
   async listJobs(options: {
     ownerId: string | null;
     status?: JobStatus;
+    search?: string;
     limit: number;
     offset: number;
   }): Promise<{ items: JobWithRelations[]; total: number }> {
@@ -137,14 +138,42 @@ export class JobsRepository {
       ...(options.ownerId ? { userId: options.ownerId } : {}),
       ...(options.status ? { status: options.status } : {}),
     };
+    const orderBy: Prisma.JobOrderByWithRelationInput[] = [{ submittedAt: 'desc' }, { id: 'desc' }];
+
+    if (options.search) {
+      const owner = options.ownerId ? Prisma.sql`AND user_id = ${options.ownerId}::uuid` : Prisma.empty;
+      const status = options.status ? Prisma.sql`AND status = ${options.status}::"JobStatus"` : Prisma.empty;
+
+      // Prisma's native UUID filter has no substring operator. Cast to text in
+      // PostgreSQL and fetch only the page of IDs and the total from that match.
+      return this.prisma.$transaction(async (tx) => {
+        const [page] = await tx.$queryRaw<[{ ids: string[]; total: bigint }]>`
+          WITH matches AS (
+            SELECT id, submitted_at FROM jobs
+            WHERE strpos(id::text, ${options.search}) > 0 ${owner} ${status}
+          )
+          SELECT
+            (SELECT count(*) FROM matches) AS total,
+            ARRAY(
+              SELECT id::text FROM matches
+              ORDER BY submitted_at DESC, id DESC
+              LIMIT ${options.limit} OFFSET ${options.offset}
+            ) AS ids
+        `;
+        const items = await tx.job.findMany({
+          where: { ...where, id: { in: page.ids } },
+          include: jobDetailInclude,
+          orderBy,
+        });
+        return { items, total: Number(page.total) };
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    }
 
     const [items, total] = await this.prisma.$transaction([
       this.prisma.job.findMany({
         where,
         include: jobDetailInclude,
-        // Newest first: a student's own dashboard is almost always opened to see
-        // the job they just submitted.
-        orderBy: { submittedAt: 'desc' },
+        orderBy,
         take: options.limit,
         skip: options.offset,
       }),

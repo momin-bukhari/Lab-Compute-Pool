@@ -85,6 +85,7 @@ export class JobsController {
       limit: query.limit,
       offset: query.offset,
       status: query.status,
+      search: query.search,
     });
   }
 

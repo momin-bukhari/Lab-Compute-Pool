@@ -168,6 +168,11 @@ export class ListJobsQueryDto {
     message: 'status must be one of QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED',
   })
   status?: string;
+
+  /** Optional substring of a job UUID. */
+  @IsOptional()
+  @IsString()
+  search?: string;
 }
 
 /**

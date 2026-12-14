@@ -27,14 +27,15 @@ export interface ListJobsParams {
   limit?: number;
   offset?: number;
   status?: JobStatus;
+  search?: string;
 }
 
 /**
  * Lists jobs.
  *
- * @param params paging and an optional status filter.
+ * @param params paging and optional status and job ID filters.
  */
-export async function listJobs(params: ListJobsParams = {}): Promise<JobListResponse> {
+export async function listJobs(params: ListJobsParams = {}, signal?: AbortSignal): Promise<JobListResponse> {
   const query = new URLSearchParams();
   if (params.limit !== undefined) {
     query.set('limit', String(params.limit));
@@ -45,14 +46,17 @@ export async function listJobs(params: ListJobsParams = {}): Promise<JobListResp
   if (params.status !== undefined) {
     query.set('status', params.status);
   }
+  if (params.search) {
+    query.set('search', params.search);
+  }
 
   const suffix = query.toString();
-  return apiFetch<JobListResponse>(`/jobs${suffix ? `?${suffix}` : ''}`);
+  return apiFetch<JobListResponse>(`/jobs${suffix ? `?${suffix}` : ''}`, { signal: signal ?? null });
 }
 
 /** Reads one job with its attempt history. */
 export async function getJob(jobId: string): Promise<JobDetailResponse> {
-  return apiFetch<JobDetailResponse>(`/jobs/${jobId}`);
+  return apiFetch<JobDetailResponse>(`/jobs/${encodeURIComponent(jobId)}`);
 }
 
 /** The body of a job submission. */
@@ -65,8 +69,9 @@ export interface SubmitJobInput {
 }
 
 /** Submits a job. */
-export async function submitJob(input: SubmitJobInput): Promise<SubmitJobResponse> {
-  return apiFetch<SubmitJobResponse>('/jobs', { method: 'POST', body: input });
+export async function submitJob(input: SubmitJobInput, token: string | null): Promise<SubmitJobResponse> {
+  if (!token || token !== getStoredToken()) throw new Error('Session changed before submission');
+  return apiFetch<SubmitJobResponse>('/jobs', { method: 'POST', body: input, token });
 }
 
 /**
@@ -86,10 +91,11 @@ export async function cancelJob(jobId: string): Promise<void> {
  * running job. A list of finished jobs is static, so continuing to poll it
  * would spend the rate limit for nothing.
  */
-export function useJobsQuery(params: ListJobsParams = {}) {
+export function useJobsQuery(params: ListJobsParams = {}, enabled = true) {
   return useQuery({
     queryKey: ['jobs', params],
-    queryFn: () => listJobs(params),
+    queryFn: ({ signal }) => listJobs(params, signal),
+    enabled,
     refetchInterval: (query) => {
       const data = query.state.data;
       if (!data) {
@@ -128,6 +134,7 @@ export function useJobQuery(jobId: string) {
   return useQuery({
     queryKey: ['job', jobId],
     queryFn: () => getJob(jobId),
+    enabled: Boolean(jobId),
     retry: false,
     refetchInterval: (query) => {
       const data = query.state.data;
@@ -140,12 +147,13 @@ export function useJobQuery(jobId: string) {
 }
 
 /** Submits a job and moves the browser to the new job's page. */
-export function useSubmitJobMutation() {
+export function useSubmitJobMutation(sessionToken: string | null) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (input: SubmitJobInput) => submitJob(input),
+    mutationFn: (input: SubmitJobInput) => submitJob(input, sessionToken),
     onSuccess: () => {
+      if (sessionToken !== getStoredToken()) return;
       // The list and the queue depth both changed, so both are stale.
       void queryClient.invalidateQueries({ queryKey: ['jobs'] });
     },

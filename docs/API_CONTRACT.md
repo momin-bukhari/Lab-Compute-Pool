@@ -184,8 +184,12 @@ M2.
 
 List the caller's jobs, newest first.
 
-Query parameters: `limit` (1 to 100, default 20), `offset` (default 0), `status`
-(one of `QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `CANCELLED`).
+Query parameters include `limit` (1 to 100, default 20), `offset` (default 0),
+`status` (`QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, or `CANCELLED`), and optional
+`search` (a full or partial job ID). Search matches a literal substring anywhere
+in the UUID, ignoring case and surrounding whitespace. An empty search lists
+jobs as usual. Ownership, status, and search filters all apply before pagination,
+and `total` counts every matching job across pages.
 
 Response `200`:
 

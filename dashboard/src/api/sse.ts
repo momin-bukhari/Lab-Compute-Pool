@@ -181,7 +181,7 @@ export async function* streamJobEvents(
   });
 
   if (!response.ok) {
-    throw await readApiError(response);
+    throw await readApiError(response, token);
   }
 
   if (!response.body) {

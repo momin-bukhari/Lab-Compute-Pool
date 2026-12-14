@@ -8,7 +8,7 @@ import {
   resetDatabase,
   SKIP_REASON,
 } from '../integration/test-harness';
-import { createImage, createUser, loginAs, request } from '../integration/fixtures';
+import { createImage, createUser, createWorker, loginAs, request } from '../integration/fixtures';
 
 /**
  * Student-facing job endpoints: submission, listing, detail, ownership and
@@ -177,6 +177,64 @@ describeWithDatabase('jobs (requires PostgreSQL)', () => {
       expect(response.body.limit).toBe(2);
     });
 
+    it('searches IDs across pages and totals only matches visible to the caller', async () => {
+      const alice = await student('alice@test.local');
+      const bob = await student('bob@test.local');
+      const image = await prisma.image.findUniqueOrThrow({ where: { name: 'alpine:3' } });
+      const newestId = '33333333-bbbb-4333-8333-000000000003';
+      const latestMatch = '22222222-aaaa-4222-8222-000000000002';
+      const oldestMatch = '11111111-aaaa-4111-8111-000000000001';
+      const foreignMatch = '44444444-aaaa-4444-8444-000000000004';
+      const base = { imageId: image.id, command: validSubmission.command, cpu: 1, memoryMb: 512, timeoutS: 300 };
+      await prisma.job.createMany({
+        data: [
+          { ...base, id: newestId, userId: alice.id, submittedAt: new Date('2026-12-04') },
+          { ...base, id: latestMatch, userId: alice.id, submittedAt: new Date('2026-12-03') },
+          {
+            ...base, id: oldestMatch, userId: alice.id, submittedAt: new Date('2026-12-02'),
+            status: 'SUCCEEDED', finishedAt: new Date('2026-12-02'),
+          },
+          { ...base, id: foreignMatch, userId: bob.id, submittedAt: new Date('2026-12-05') },
+        ],
+      });
+      const list = (query: Record<string, string | number>) => request(app.getHttpServer())
+        .get('/jobs')
+        .query({ limit: 1, ...query })
+        .set('Authorization', `Bearer ${alice.token}`);
+
+      const unfiltered = await list({ search: '  ' });
+      expect(unfiltered.status).toBe(200);
+      expect(unfiltered.body).toMatchObject({ items: [{ job_id: newestId }], total: 3, limit: 1, offset: 0 });
+
+      const first = await list({ search: ' AAAA- ' });
+      expect(first.status).toBe(200);
+      expect(first.body).toMatchObject({ items: [{ job_id: latestMatch }], total: 2, limit: 1, offset: 0 });
+
+      const second = await list({ search: 'aaaa-', offset: 1 });
+      expect(second.status).toBe(200);
+      expect(second.body).toMatchObject({ items: [{ job_id: oldestMatch }], total: 2, limit: 1, offset: 1 });
+
+      const pastLast = await list({ search: 'aaaa-', offset: 2 });
+      expect(pastLast.status).toBe(200);
+      expect(pastLast.body).toEqual({ items: [], total: 2, limit: 1, offset: 2 });
+
+      const finished = await list({ search: 'AAAA-', status: 'succeeded' });
+      expect(finished.status).toBe(200);
+      expect(finished.body).toMatchObject({ items: [{ job_id: oldestMatch }], total: 1 });
+
+      const exact = await list({ search: oldestMatch.toUpperCase() });
+      expect(exact.status).toBe(200);
+      expect(exact.body).toMatchObject({ items: [{ job_id: oldestMatch }], total: 1 });
+
+      for (const search of [foreignMatch, 'cccc-', '%_']) {
+        const empty = await list({ search });
+        expect(empty.status).toBe(200);
+        expect(empty.body).toEqual({ items: [], total: 0, limit: 1, offset: 0 });
+      }
+      const anonymous = await request(app.getHttpServer()).get('/jobs').query({ search: 'aaaa-' });
+      expect(anonymous.status).toBe(401);
+    });
+
     it('rejects an oversized limit', async () => {
       const { token } = await student();
       const response = await request(app.getHttpServer())
@@ -246,6 +304,60 @@ describeWithDatabase('jobs (requires PostgreSQL)', () => {
 
       // 404, not 403: confirming the id exists would already leak information.
       expect(response.status).toBe(404);
+    });
+
+    it('can reuse a job configuration in a new submission without changing its history', async () => {
+      const { id, token } = await student();
+      const { id: workerId } = await createWorker(prisma);
+      const image = await prisma.image.findUniqueOrThrow({ where: { name: 'alpine:3' } });
+      const finishedAt = new Date();
+      const startedAt = new Date(finishedAt.getTime() - 1000);
+      const original = await prisma.job.create({
+        data: {
+          userId: id,
+          imageId: image.id,
+          command: validSubmission.command,
+          cpu: 2.5,
+          memoryMb: 1024,
+          timeoutS: 120,
+          status: 'SUCCEEDED',
+          attemptCount: 1,
+          startedAt,
+          finishedAt,
+          attempts: {
+            create: { attemptNo: 1, workerId, status: 'SUCCEEDED', exitCode: 0, startedAt, finishedAt },
+          },
+          events: {
+            create: { type: 'LOG', attemptNo: 1, stream: 'STDOUT', message: 'original output', timestamp: finishedAt },
+          },
+        },
+        include: { attempts: true, events: true },
+      });
+      const { body: detail, status } = await request(app.getHttpServer())
+        .get(`/jobs/${original.id}`)
+        .set('Authorization', `Bearer ${token}`);
+      expect(status).toBe(200);
+
+      const { image: imageName, command, cpu, memory_mb, timeout_s } = detail;
+      const copied = await request(app.getHttpServer())
+        .post('/jobs')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ image: imageName, command, cpu, memory_mb, timeout_s });
+
+      expect(copied.status).toBe(202);
+      expect(copied.body.job_id).not.toBe(original.id);
+      const clone = await prisma.job.findUniqueOrThrow({
+        where: { id: copied.body.job_id },
+        include: { attempts: true },
+      });
+      expect(clone).toMatchObject({
+        userId: id, imageId: image.id, command, status: 'QUEUED', attempts: [],
+        cpu: original.cpu, memoryMb: original.memoryMb, timeoutS: original.timeoutS,
+      });
+      expect(await prisma.job.findUniqueOrThrow({
+        where: { id: original.id },
+        include: { attempts: true, events: true },
+      })).toEqual(original);
     });
 
     it('rejects a malformed job id before querying', async () => {
