@@ -175,10 +175,119 @@ curl -s -X POST http://localhost:3000/jobs \
   -d '{"image":"alpine:3","command":["sh","-c","echo hello"],"cpu":1,"memory_mb":512,"timeout_s":300}'
 ```
 
-**Limitation (M0):** there is no input archive and no output relay. The current
-Go worker contract has neither input mounting nor output upload, so accepting an
-archive would promise something the pipeline cannot deliver. Both are deferred to
-M2.
+### ZIP input archives
+
+ZIP input is a second submission mode alongside inline scripts. Exactly one mode
+must be selected: omit `archive_id` and use the existing inline convention
+(`command: ["sh", "-c", "<script>"]`), or provide `archive_id` and use
+`command` as the entry command (for example `["python", "main.py"]`). The
+archive must belong to the caller, be `READY`, be unexpired and not already
+attached to another job. A rejected submission creates no job.
+
+#### `POST /jobs/archives`
+
+Upload one ZIP using `multipart/form-data` field `archive`. Requires a student
+JWT. Limits are 10 MiB compressed, 500 entries and 50 MiB expanded. The server
+validates the ZIP, rejects unsafe paths and verifies the stored SHA-256 before
+marking the archive `READY`.
+
+Response `201`:
+
+```json
+{
+  "archive_id": "550e8400-e29b-41d4-a716-446655440000",
+  "size_bytes": 18432,
+  "sha256": "<64 lowercase hex characters>",
+  "expires_at": "2026-12-19T13:00:00.000Z"
+}
+```
+
+Errors use the standard envelope: `413 PAYLOAD_TOO_LARGE` for compressed size
+over 10 MiB; `400 VALIDATION_ERROR` with detail codes `ARCHIVE_TOO_MANY_ENTRIES`,
+`ARCHIVE_UNSAFE_PATH`, `ARCHIVE_INVALID_ZIP` or `ARCHIVE_CHECKSUM_MISMATCH` for
+the corresponding validation failure. The upload limit applies while reading
+the multipart body, not after buffering an unbounded request.
+
+#### `POST /jobs` with an archive
+
+Request JSON example for Member 1 (dashboard):
+
+```json
+{
+  "image": "python:3.12-alpine",
+  "command": ["python", "main.py"],
+  "archive_id": "550e8400-e29b-41d4-a716-446655440000",
+  "cpu": 1,
+  "memory_mb": 512,
+  "timeout_s": 300
+}
+```
+
+Response remains `202`:
+
+```json
+{ "job_id": "660e8400-e29b-41d4-a716-446655440000", "status": "QUEUED" }
+```
+
+Missing, another user's, expired, non-READY or already-attached archives fail
+with `404 NOT_FOUND` (ownership is concealed as for jobs). Supplying an
+`archive_id` with the inline `sh -c` script form, or omitting it while using an
+archive entry command, fails with `400 VALIDATION_ERROR`. The dashboard should
+upload first, retain the returned `archive_id`, then submit this JSON; the
+archive upload itself is multipart and has no JSON request body.
+
+#### Worker claim and archive download
+
+The existing `POST /workers/:id/claim` response adds `input_archive` only for
+archive jobs. Inline jobs omit it. Member 3's Go worker claim shape is:
+
+```json
+{
+  "job_id": "660e8400-e29b-41d4-a716-446655440000",
+  "attempt_no": 1,
+  "image": "python:3.12-alpine",
+  "command": ["python", "main.py"],
+  "cpu": 1,
+  "memory_mb": 512,
+  "timeout_s": 300,
+  "lease_expires_at": "2026-12-19T12:05:00.000Z",
+  "input_archive": {
+    "id": "550e8400-e29b-41d4-a716-446655440000",
+    "size_bytes": 18432,
+    "sha256": "<64 lowercase hex characters>"
+  }
+}
+```
+
+Download with worker bearer authentication:
+`GET /workers/:id/jobs/:jobId/attempts/:attemptNo/archive`. This follows the
+attempt-scoped worker route convention; the worker makes this outbound request
+and opens no listener. It is authorized only while that worker holds the active
+lease and the specified attempt is `RUNNING`. Response `200` streams
+`application/octet-stream` and includes `X-Archive-Sha256`. The same attached
+archive remains downloadable by the active worker on a later retry attempt.
+Missing archive or mismatched job/attempt is `404 NOT_FOUND`; a stale, non-active
+or non-RUNNING lease is `409 LEASE_LOST`.
+
+#### Storage, execution and retention
+
+Files live under private `ARCHIVE_STORAGE_DIR`, which is never statically
+served. `JobArchive` stores `owner_id`, `size_bytes`, `sha256`, `storage_key`,
+`status` (`UPLOADING`, `READY`, `EXPIRED`), nullable `job_id` and `expires_at`.
+Incomplete and unattached uploads expire after one hour. Once attached, the
+archive is retained through the job's terminal state and for seven further
+days. A scheduled cleanup removes expired rows and files.
+
+The worker validates checksum and ZIP limits, extracts files into an isolated
+attempt workspace, and runs with that workspace mounted read-only at `/workspace`
+and used as the working directory. Existing hardened Docker flags remain in
+force, including `--network none`; `/tmp` remains the writable tmpfs. PostgreSQL
+remains the queue and the claim transaction the serialization point. Retries
+occur only after lease loss.
+
+Error-code summary for archive validation: `PAYLOAD_TOO_LARGE` (compressed size),
+`ARCHIVE_TOO_MANY_ENTRIES`, `ARCHIVE_UNSAFE_PATH`, `ARCHIVE_INVALID_ZIP`, and
+`ARCHIVE_CHECKSUM_MISMATCH`. Not found or not owned is `404 NOT_FOUND`.
 
 ### `GET /jobs`
 
