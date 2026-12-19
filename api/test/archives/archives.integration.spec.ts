@@ -134,7 +134,11 @@ describeWithDatabase('archive upload and cleanup (requires PostgreSQL)', () => {
     expect(first.headers['x-archive-sha256']).toBe(archive.sha256);
     expect(first.body).toEqual(zipBuffer());
     await get(replacement, 1).expect(409);
-    await prisma.jobLease.update({ where: { jobId }, data: { leaseExpiresAt: new Date(Date.now() - 1000) } });
+    const past = new Date(Date.now() - 60_000);
+    await prisma.jobLease.update({
+      where: { jobId },
+      data: { createdAt: new Date(past.getTime() - 60_000), leaseExpiresAt: past },
+    });    
     await app.get((await import('../../src/workers/lease-reaper.service')).LeaseReaperService).sweep();
     await get(worker, 1).expect(409);
     await request(app.getHttpServer()).post(`/workers/${replacement.id}/claim`).set('Authorization', `Bearer ${replacement.token}`).expect(200);
