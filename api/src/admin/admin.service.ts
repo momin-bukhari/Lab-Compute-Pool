@@ -7,6 +7,7 @@ import {
 import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from '../config/job-limits';
 import { AdminRepository, ImagePublicRow, WorkerPublicRow } from './admin.repository';
 import { CreateImageDto, UpdateImageStatusDto } from './dto/admin.dto';
+import { PrismaService } from '../database/prisma.service';
 
 /**
  * Administrative operations.
@@ -19,7 +20,7 @@ import { CreateImageDto, UpdateImageStatusDto } from './dto/admin.dto';
 export class AdminService {
   private readonly logger = new Logger(AdminService.name);
 
-  constructor(private readonly repository: AdminRepository) {}
+  constructor(private readonly repository: AdminRepository, private readonly prisma: PrismaService) {}
 
   /**
    * Lists workers with their approval and runtime state.
@@ -49,7 +50,7 @@ export class AdminService {
    * (already approved, or revoked). Being explicit about why avoids an operator
    * wondering whether the action worked.
    */
-  async approveWorker(workerId: string): Promise<void> {
+  async approveWorker(workerId: string, actorId: string): Promise<void> {
     const worker = await this.repository.findWorkerById(workerId);
     if (!worker) {
       throw new ResourceNotFoundException('Worker not found');
@@ -70,6 +71,7 @@ export class AdminService {
     }
 
     this.logger.log(`Worker ${worker.hostname} (${workerId}) approved`);
+    await this.audit(actorId, 'WORKER_APPROVE', 'WORKER', workerId, 'APPROVED');
   }
 
   /**
@@ -78,14 +80,12 @@ export class AdminService {
    * Revocation is idempotent. The worker loses access immediately, and the
    * lease reaper reconciles any in-flight attempt when its lease expires.
    */
-  async revokeWorker(workerId: string): Promise<void> {
+  async revokeWorker(workerId: string, actorId: string): Promise<void> {
     const worker = await this.repository.findWorkerById(workerId);
     if (!worker) {
       throw new ResourceNotFoundException('Worker not found');
     }
-    if (worker.approvalStatus === 'REVOKED') {
-      return;
-    }
+    if (worker.approvalStatus === 'REVOKED') return;
 
     const revoked = await this.repository.revokeWorker(workerId);
     if (!revoked) {
@@ -93,6 +93,21 @@ export class AdminService {
     }
 
     this.logger.warn(`Worker ${worker.hostname} (${workerId}) revoked`);
+    await this.audit(actorId, 'WORKER_REVOKE', 'WORKER', workerId, 'REVOKED');
+  }
+
+  async blockWorker(workerId: string, actorId: string): Promise<void> {
+    const worker = await this.repository.findWorkerById(workerId);
+    if (!worker) {
+      throw new ResourceNotFoundException('Worker not found');
+    }
+    if (worker.approvalStatus !== 'REVOKED') {
+      const revoked = await this.repository.revokeWorker(workerId);
+      if (!revoked) {
+        throw new StateConflictException('The worker state changed while it was being blocked');
+      }
+    }
+    await this.audit(actorId, 'WORKER_BLOCK', 'WORKER', workerId, 'BLOCKED');
   }
 
   /** Lists the image allow-list, including blocked entries. */
@@ -128,6 +143,8 @@ export class AdminService {
       addedBy: adminId,
     });
 
+    await this.audit(adminId, 'IMAGE_CREATE', 'IMAGE', image.id, image.status);
+
     this.logger.log(`Image ${image.name} added by ${adminId} with status ${image.status}`);
 
     return {
@@ -149,13 +166,15 @@ export class AdminService {
    * time. Unblocking restores it. An unknown id is a 404, and re-applying the
    * current status is a successful no-op so an operator can click twice.
    */
-  async updateImageStatus(imageId: string, dto: UpdateImageStatusDto): Promise<ImagePublicRow> {
+  async updateImageStatus(imageId: string, dto: UpdateImageStatusDto, actorId: string): Promise<ImagePublicRow> {
     const status = dto.status === 'BLOCKED' ? ImageStatus.BLOCKED : ImageStatus.ALLOWLISTED;
 
     const image = await this.repository.updateImageStatus(imageId, status);
     if (!image) {
       throw new ResourceNotFoundException('Image not found');
     }
+
+    await this.audit(actorId, 'IMAGE_STATUS_CHANGE', 'IMAGE', imageId, image.status);
 
     this.logger.log(`Image ${image.name} (${imageId}) set to ${image.status}`);
 
@@ -168,6 +187,18 @@ export class AdminService {
       addedAt: image.addedAt,
       updatedAt: image.updatedAt,
     };
+  }
+
+  private async audit(
+    actorId: string,
+    action: string,
+    targetType: string,
+    targetId: string,
+    decision: string,
+  ) {
+    await this.prisma.adminAction.create({
+      data: { actorId, action, targetType, targetId, decision },
+    });
   }
 }
 

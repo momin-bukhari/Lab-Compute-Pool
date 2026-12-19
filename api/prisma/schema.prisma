@@ -78,6 +78,12 @@ enum ImageStatus {
   BLOCKED
 }
 
+enum RequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
 /// Lifecycle of a student-submitted job. See docs/LabComputePool_Database_Schema.md
 /// for the permitted transitions.
 enum JobStatus {
@@ -143,6 +149,11 @@ model User {
   sessions      Session[]
   jobs          Job[]
   addedImages   Image[]
+  adminActions AdminAction[]
+  imageRequestsRequested ImageRequest[] @relation("ImageRequestRequester")
+  machineRequestsRequested MachineAssociationRequest[] @relation("MachineRequestRequester")
+  imageRequestsDecided ImageRequest[] @relation("ImageRequestDecider")
+  machineRequestsDecided MachineAssociationRequest[] @relation("MachineRequestDecider")
 
   @@index([role])
   @@map("users")
@@ -202,12 +213,64 @@ model Worker {
   heartbeats WorkerHeartbeat[]
   attempts   JobAttempt[]
   leases     JobLease[]
+  associationRequest MachineAssociationRequest?
 
   /// Hostnames are unique so a re-enrolling machine is recognised instead of
   /// silently creating a duplicate pool member.
   @@unique([hostname])
   @@index([approvalStatus, runtimeStatus])
   @@map("workers")
+}
+
+model ImageRequest {
+  id           String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  requesterId  String        @map("requester_id") @db.Uuid
+  image        String
+  status       RequestStatus @default(PENDING)
+  decidedBy    String?       @map("decided_by") @db.Uuid
+  decidedAt    DateTime?     @map("decided_at") @db.Timestamptz(3)
+  decisionNote String?       @map("decision_note")
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  requester User         @relation("ImageRequestRequester", fields: [requesterId], references: [id], onDelete: Cascade)
+  decider   User?        @relation("ImageRequestDecider", fields: [decidedBy], references: [id], onDelete: SetNull)
+  @@index([status, createdAt])
+  @@index([requesterId, createdAt])
+  @@map("image_requests")
+}
+
+model MachineAssociationRequest {
+  id           String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  requesterId  String        @map("requester_id") @db.Uuid
+  hostname     String
+  status       RequestStatus @default(PENDING)
+  workerId     String?       @unique @map("worker_id") @db.Uuid
+  enrollmentCodeHash   String?   @unique @map("enrollment_code_hash")
+  enrollmentExpiresAt  DateTime? @map("enrollment_expires_at") @db.Timestamptz(3)
+  enrollmentUsedAt     DateTime? @map("enrollment_used_at") @db.Timestamptz(3)
+  decidedBy    String?       @map("decided_by") @db.Uuid
+  decidedAt    DateTime?     @map("decided_at") @db.Timestamptz(3)
+  decisionNote String?       @map("decision_note")
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  requester User    @relation("MachineRequestRequester", fields: [requesterId], references: [id], onDelete: Cascade)
+  decider   User?   @relation("MachineRequestDecider", fields: [decidedBy], references: [id], onDelete: SetNull)
+  worker    Worker? @relation(fields: [workerId], references: [id], onDelete: SetNull)
+  @@index([status, createdAt])
+  @@index([requesterId, createdAt])
+  @@map("machine_association_requests")
+}
+
+model AdminAction {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  actorId    String   @map("actor_id") @db.Uuid
+  action     String
+  targetType String   @map("target_type")
+  targetId   String   @map("target_id") @db.Uuid
+  decision   String?
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  actor User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  @@index([actorId, createdAt])
+  @@index([targetType, targetId, createdAt])
+  @@map("admin_actions")
 }
 
 /// A historical worker health sample, written on every worker heartbeat.

@@ -1,0 +1,194 @@
+import { Injectable } from '@nestjs/common';
+import { RequestStatus } from '@prisma/client';
+import { PrismaService } from '../database/prisma.service';
+
+@Injectable()
+export class RequestsRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  createImageRequest(requesterId: string, image: string) {
+    return this.prisma.imageRequest.create({ data: { requesterId, image } });
+  }
+
+  createMachineRequest(input: {
+    requesterId: string;
+    hostname: string;
+    codeHash: string;
+    expiresAt: Date;
+  }) {
+    return this.prisma.machineAssociationRequest.create({
+      data: {
+        requesterId: input.requesterId,
+        hostname: input.hostname,
+        enrollmentCodeHash: input.codeHash,
+        enrollmentExpiresAt: input.expiresAt,
+      },
+    });
+  }
+
+  listMine(userId: string) {
+    return this.prisma.$transaction([
+      this.prisma.imageRequest.findMany({
+        where: { requesterId: userId },
+        include: { decider: { select: { id: true, displayName: true, email: true } } },
+        orderBy: { createdAt: 'desc' },
+      }),
+      this.prisma.machineAssociationRequest.findMany({
+        where: { requesterId: userId },
+        include: {
+          decider: { select: { id: true, displayName: true, email: true } },
+          worker: { select: { id: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+    ]);
+  }
+
+  listPending() {
+    return this.prisma.$transaction([
+      this.prisma.imageRequest.findMany({
+        where: { status: 'PENDING' },
+        include: { requester: { select: { id: true, displayName: true, email: true } } },
+        orderBy: { createdAt: 'asc' },
+      }),
+      this.prisma.machineAssociationRequest.findMany({
+        where: { status: 'PENDING' },
+        include: {
+          requester: { select: { id: true, displayName: true, email: true } },
+          worker: { select: { id: true } },
+        },
+        orderBy: { createdAt: 'asc' },
+      }),
+    ]);
+  }
+
+
+  decideImage(input: { id: string; actorId: string; decision: RequestStatus; note: string | null }) {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM image_requests WHERE id = ${input.id}::uuid FOR UPDATE`;
+      const row = await tx.imageRequest.findUnique({ where: { id: input.id } });
+      if (!row) return false;
+      if (row.status !== 'PENDING') return false;
+      await tx.imageRequest.update({
+        where: { id: input.id },
+        data: {
+          status: input.decision,
+          decidedBy: input.actorId,
+          decidedAt: new Date(),
+          decisionNote: input.note,
+        },
+      });
+      await tx.adminAction.create({
+        data: {
+          actorId: input.actorId,
+          action: 'IMAGE_REQUEST_DECISION',
+          targetType: 'IMAGE_REQUEST',
+          targetId: input.id,
+          decision: input.decision,
+        },
+      });
+      if (input.decision === 'APPROVED') {
+        await tx.image.upsert({
+          where: { name: row.image },
+          create: { name: row.image, status: 'ALLOWLISTED', addedBy: input.actorId },
+          update: { status: 'ALLOWLISTED' },
+        });
+      }
+      return true;
+    });
+  }
+
+  decideMachine(input: {
+    id: string;
+    actorId: string;
+    decision: RequestStatus;
+    note: string | null;
+  }) {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM machine_association_requests WHERE id = ${input.id}::uuid FOR UPDATE`;
+      const row = await tx.machineAssociationRequest.findUnique({ where: { id: input.id } });
+      if (!row) return false;
+      if (row.status !== 'PENDING') return false;
+      await tx.machineAssociationRequest.update({
+        where: { id: input.id },
+        data: {
+          status: input.decision,
+          decidedBy: input.actorId,
+          decidedAt: new Date(),
+          decisionNote: input.note,
+        },
+      });
+      await tx.adminAction.create({
+        data: {
+          actorId: input.actorId,
+          action: 'MACHINE_REQUEST_DECISION',
+          targetType: 'MACHINE_ASSOCIATION_REQUEST',
+          targetId: input.id,
+          decision: input.decision,
+        },
+      });
+      return true;
+    });
+  }
+
+  async requestExists(kind: 'image' | 'machine', id: string): Promise<boolean> {
+    if (kind === 'image') {
+      return (await this.prisma.imageRequest.findUnique({ where: { id }, select: { id: true } })) !== null;
+    }
+    return (await this.prisma.machineAssociationRequest.findUnique({ where: { id }, select: { id: true } })) !== null;
+  }
+
+  async enroll(
+    codeHash: string,
+    hostname: string,
+    agentVersion: string | null,
+    cpuTotal: number,
+    memTotal: number,
+    tokenHash: string,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const request = await tx.machineAssociationRequest.findFirst({
+        where: {
+          enrollmentCodeHash: codeHash,
+          enrollmentUsedAt: null,
+          enrollmentExpiresAt: { gt: new Date() },
+          status: 'PENDING',
+          hostname,
+        },
+      });
+      if (!request) return null;
+      await tx.$queryRaw`SELECT id FROM machine_association_requests WHERE id = ${request.id}::uuid FOR UPDATE`;
+      const fresh = await tx.machineAssociationRequest.findUniqueOrThrow({ where: { id: request.id } });
+      if (
+        fresh.enrollmentUsedAt ||
+        !fresh.enrollmentExpiresAt ||
+        fresh.enrollmentExpiresAt <= new Date() ||
+        fresh.status !== 'PENDING'
+      ) {
+        return null;
+      }
+      const used = await tx.machineAssociationRequest.updateMany({
+        where: { id: request.id, enrollmentUsedAt: null, enrollmentExpiresAt: { gt: new Date() } },
+        data: { enrollmentUsedAt: new Date() },
+      });
+      if (used.count !== 1) return null;
+      const worker = await tx.worker.create({
+        data: {
+          hostname,
+          tokenHash,
+          approvalStatus: 'PENDING',
+          runtimeStatus: 'OFFLINE',
+          isIdle: true,
+          agentVersion,
+          cpuTotal,
+          memTotal,
+        },
+      });
+      await tx.machineAssociationRequest.update({
+        where: { id: request.id },
+        data: { workerId: worker.id },
+      });
+      return { requestId: request.id, workerId: worker.id };
+    });
+  }
+}

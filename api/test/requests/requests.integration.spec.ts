@@ -1,0 +1,114 @@
+import { INestApplication } from '@nestjs/common';
+import { PrismaService } from '../../src/database/prisma.service';
+import { verifyWorkerToken } from '../../src/common/security/worker-token';
+import { assertTestDatabase, createHarness, hasTestDatabase, Harness, resetDatabase, SKIP_REASON } from '../integration/test-harness';
+import { createImage, createQueuedJob, createUser, loginAs, request } from '../integration/fixtures';
+
+const describeWithDatabase = hasTestDatabase() ? describe : describe.skip;
+
+describeWithDatabase('requests, enrollment and audited decisions (requires PostgreSQL)', () => {
+  let harness: Harness;
+  let app: INestApplication;
+  let prisma: PrismaService;
+
+  beforeAll(async () => {
+    assertTestDatabase();
+    harness = await createHarness();
+    app = harness.app;
+    prisma = harness.prisma;
+  });
+  afterAll(async () => app?.close());
+  beforeEach(async () => resetDatabase(prisma));
+  if (!hasTestDatabase()) it('is skipped', () => console.warn(SKIP_REASON));
+
+  async function login(email: string, role: 'STUDENT' | 'ADMIN' = 'STUDENT') {
+    await createUser(prisma, { email, role });
+    return loginAs(app, email);
+  }
+
+  it('creates and lists owner-visible image and machine requests with outcomes', async () => {
+    const token = await login('student@requests.local');
+    const image = await request(app.getHttpServer()).post('/requests/images').set('Authorization', `Bearer ${token}`).send({ image: 'python:3.12' });
+    const machine = await request(app.getHttpServer()).post('/requests/machines').set('Authorization', `Bearer ${token}`).send({ hostname: 'lab-requests-1' });
+    expect(image.status).toBe(201);
+    expect(machine.status).toBe(201);
+    expect(machine.body.enrollment_code).toBeDefined();
+    expect(machine.body.request.enrollmentCodeHash).toBeUndefined();
+    const listed = await request(app.getHttpServer()).get('/requests/mine').set('Authorization', `Bearer ${token}`);
+    expect(listed.body.image_requests).toHaveLength(1);
+    expect(listed.body.machine_association_requests[0]).toMatchObject({ hostname: 'lab-requests-1', status: 'PENDING' });
+    expect(listed.body.machine_association_requests[0].enrollment_code_hash).toBeUndefined();
+  });
+
+  it('approves and rejects requests once, creates the approved image, and audits decisions', async () => {
+    const student = await login('requester@requests.local');
+    const admin = await login('admin@requests.local', 'ADMIN');
+    const img = await request(app.getHttpServer()).post('/requests/images').set('Authorization', `Bearer ${student}`).send({ image: 'python:3.12' });
+    const machine = await request(app.getHttpServer()).post('/requests/machines').set('Authorization', `Bearer ${student}`).send({ hostname: 'lab-requests-2' });
+    const approve = await request(app.getHttpServer()).post(`/admin/requests/images/${img.body.id}/decision`).set('Authorization', `Bearer ${admin}`).send({ decision: 'APPROVED', decision_note: 'Reviewed' });
+    const reject = await request(app.getHttpServer()).post(`/admin/requests/machines/${machine.body.request.id}/decision`).set('Authorization', `Bearer ${admin}`).send({ decision: 'REJECTED' });
+    expect(approve.status).toBe(200);
+    expect(reject.status).toBe(200);
+    expect(await prisma.image.findUnique({ where: { name: 'python:3.12' } })).not.toBeNull();
+    const duplicate = await request(app.getHttpServer()).post(`/admin/requests/images/${img.body.id}/decision`).set('Authorization', `Bearer ${admin}`).send({ decision: 'REJECTED' });
+    expect(duplicate.status).toBe(409);
+    expect(await prisma.adminAction.count()).toBe(2);
+  });
+
+  it('denies student access to every request admin action', async () => {
+    const student = await login('admin-denied@requests.local');
+    const create = await request(app.getHttpServer()).post('/requests/images').set('Authorization', `Bearer ${student}`).send({ image: 'python:3.12' });
+    const pending = await request(app.getHttpServer()).get('/admin/requests/pending').set('Authorization', `Bearer ${student}`);
+    const decision = await request(app.getHttpServer()).post(`/admin/requests/images/${create.body.id}/decision`).set('Authorization', `Bearer ${student}`).send({ decision: 'APPROVED' });
+    expect(pending.status).toBe(403);
+    expect(decision.status).toBe(403);
+    const inventory = await request(app.getHttpServer())
+      .get('/admin/machines')
+      .set('Authorization', `Bearer ${student}`);
+    expect(inventory.status).toBe(403);
+  });
+
+  it('enrolls once with a hashed worker token; pending heartbeat works and claim is blocked until approval', async () => {
+    const student = await login('enroller@requests.local');
+    const admin = await login('approver@requests.local', 'ADMIN');
+    const machine = await request(app.getHttpServer()).post('/requests/machines').set('Authorization', `Bearer ${student}`).send({ hostname: 'lab-enrollment-1' });
+    const code = machine.body.enrollment_code as string;
+    const enroll = await request(app.getHttpServer()).post('/workers/enroll').send({ enrollment_code: code, hostname: 'lab-enrollment-1', cpu_total: 4, mem_total: 8192 });
+    expect(enroll.status).toBe(200);
+    const worker = await prisma.worker.findUniqueOrThrow({ where: { id: enroll.body.worker_id } });
+    expect(worker.approvalStatus).toBe('PENDING');
+    expect(worker.tokenHash).not.toBe(enroll.body.worker_token);
+    expect(verifyWorkerToken(enroll.body.worker_token, worker.tokenHash, process.env.WORKER_TOKEN_PEPPER ?? '')).toBe(true);
+    const heartbeat = await request(app.getHttpServer()).post(`/workers/${worker.id}/heartbeat`).set('Authorization', `Bearer ${enroll.body.worker_token}`).send({ load1: 0, mem_free_mb: 4096, active_jobs: 0, is_idle: true });
+    const claimPending = await request(app.getHttpServer()).post(`/workers/${worker.id}/claim`).set('Authorization', `Bearer ${enroll.body.worker_token}`);
+    expect(heartbeat.status).toBe(200);
+    expect(claimPending.status).toBe(403);
+    const approved = await request(app.getHttpServer()).post(`/workers/${worker.id}/approve`).set('Authorization', `Bearer ${admin}`);
+    expect(approved.status).toBe(204);
+    const imageId = await createImage(prisma);
+    const ownerId = await createUser(prisma, { email: 'job-owner@requests.local' });
+    await createQueuedJob(prisma, { userId: ownerId, imageId });
+    const claimApproved = await request(app.getHttpServer()).post(`/workers/${worker.id}/claim`).set('Authorization', `Bearer ${enroll.body.worker_token}`);
+    expect(claimApproved.status).toBe(200);
+    const reused = await request(app.getHttpServer()).post('/workers/enroll').send({ enrollment_code: code, hostname: 'lab-enrollment-1' });
+    expect(reused.status).toBe(404);
+  });
+
+  it('rejects an expired enrollment code', async () => {
+    const student = await login('expiry@requests.local');
+    const machine = await request(app.getHttpServer()).post('/requests/machines').set('Authorization', `Bearer ${student}`).send({ hostname: 'lab-expired' });
+    await prisma.machineAssociationRequest.update({ where: { id: machine.body.request.id }, data: { enrollmentExpiresAt: new Date(Date.now() - 1000) } });
+    const result = await request(app.getHttpServer()).post('/workers/enroll').send({ enrollment_code: machine.body.enrollment_code, hostname: 'lab-expired' });
+    expect(result.status).toBe(404);
+  });
+
+  it('rejects an invalid image request decision transition', async () => {
+    const student = await login('invalid-transition@requests.local');
+    const admin = await login('invalid-transition-admin@requests.local', 'ADMIN');
+    const created = await request(app.getHttpServer()).post('/requests/images').set('Authorization', `Bearer ${student}`).send({ image: 'python:3.12' });
+    const first = await request(app.getHttpServer()).post(`/admin/requests/images/${created.body.id}/decision`).set('Authorization', `Bearer ${admin}`).send({ decision: 'REJECTED' });
+    const invalid = await request(app.getHttpServer()).post(`/admin/requests/images/${created.body.id}/decision`).set('Authorization', `Bearer ${admin}`).send({ decision: 'APPROVED' });
+    expect(first.status).toBe(200);
+    expect(invalid.status).toBe(409);
+  });
+});

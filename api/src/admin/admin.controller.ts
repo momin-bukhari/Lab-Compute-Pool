@@ -67,6 +67,20 @@ export class AdminController {
     });
   }
 
+  @Get('admin/machines')
+  async machineInventory() {
+    const result = await this.adminService.listWorkers({ limit: 100, offset: 0 });
+    return {
+      items: result.items.map((worker) => ({
+        hostname: worker.hostname,
+        worker_id: worker.id,
+        capacity: { cpu: worker.cpuTotal, mem_mb: worker.memTotal },
+        last_heartbeat: worker.lastSeen,
+      })),
+      total: result.total,
+    };
+  }
+
   /**
    * Approves a pending worker.
    *
@@ -76,9 +90,19 @@ export class AdminController {
   @Post('workers/:id/approve')
   @HttpCode(HttpStatus.NO_CONTENT)
   async approveWorker(
+    @CurrentUser() user: AuthenticatedUser,
     @Param('id', new ParseUUIDPipe({ version: '4' })) workerId: string,
   ): Promise<void> {
-    await this.adminService.approveWorker(workerId);
+    await this.adminService.approveWorker(workerId, user.id);
+  }
+
+  @Post('workers/:id/block')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async blockWorker(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) workerId: string,
+  ): Promise<void> {
+    await this.adminService.blockWorker(workerId, user.id);
   }
 
   /**
@@ -90,9 +114,10 @@ export class AdminController {
   @Post('workers/:id/revoke')
   @HttpCode(HttpStatus.NO_CONTENT)
   async revokeWorker(
+    @CurrentUser() user: AuthenticatedUser,
     @Param('id', new ParseUUIDPipe({ version: '4' })) workerId: string,
   ): Promise<void> {
-    await this.adminService.revokeWorker(workerId);
+    await this.adminService.revokeWorker(workerId, user.id);
   }
 
   /** Lists the image allow-list, including blocked entries. */
@@ -136,9 +161,10 @@ export class AdminController {
   @Patch('images/:id')
   @HttpCode(HttpStatus.OK)
   async updateImageStatus(
+    @CurrentUser() user: AuthenticatedUser,
     @Param('id', new ParseUUIDPipe({ version: '4' })) imageId: string,
     @Body() dto: UpdateImageStatusDto,
   ): Promise<ImagePublicRow> {
-    return this.adminService.updateImageStatus(imageId, dto);
+    return this.adminService.updateImageStatus(imageId, dto, user.id);
   }
 }

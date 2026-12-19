@@ -68,6 +68,9 @@ describeWithDatabase('admin image status (requires PostgreSQL)', () => {
 
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({ id: imageId, name: 'alpine:3', status: 'BLOCKED' });
+    expect(
+      await prisma.adminAction.count({ where: { targetId: imageId, action: 'IMAGE_STATUS_CHANGE' } }),
+    ).toBe(1);
 
     const row = await prisma.image.findUniqueOrThrow({ where: { id: imageId } });
     expect(row.status).toBe('BLOCKED');
