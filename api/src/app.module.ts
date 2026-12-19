@@ -11,6 +11,7 @@ import { AdminModule } from './admin/admin.module';
 import { CatalogModule } from './catalog/catalog.module';
 import { HealthModule } from './health/health.module';
 import { RequestsModule } from './requests/requests.module';
+import { ArchivesModule } from './archives/archives.module';
 
 /**
  * Application root.
@@ -58,6 +59,7 @@ import { RequestsModule } from './requests/requests.module';
     CatalogModule,
     HealthModule,
     RequestsModule,
+    ArchivesModule,
   ],
   providers: [
     // Applied globally so no route can accidentally omit rate limiting.

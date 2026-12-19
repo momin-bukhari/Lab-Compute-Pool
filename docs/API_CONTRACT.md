@@ -187,9 +187,10 @@ attached to another job. A rejected submission creates no job.
 #### `POST /jobs/archives`
 
 Upload one ZIP using `multipart/form-data` field `archive`. Requires a student
-JWT. Limits are 10 MiB compressed, 500 entries and 50 MiB expanded. The server
-validates the ZIP, rejects unsafe paths and verifies the stored SHA-256 before
-marking the archive `READY`.
+JWT. Limits are 10 MiB compressed, 500 entries, 50 MiB total declared expanded
+size, and 20 MiB for any one file. The server validates the ZIP central
+directory and rejects unsafe paths before marking the archive `READY`. SHA-256
+is computed while reading the bounded upload stream.
 
 Response `201`:
 
@@ -204,7 +205,7 @@ Response `201`:
 
 Errors use the standard envelope: `413 PAYLOAD_TOO_LARGE` for compressed size
 over 10 MiB; `400 VALIDATION_ERROR` with detail codes `ARCHIVE_TOO_MANY_ENTRIES`,
-`ARCHIVE_UNSAFE_PATH`, `ARCHIVE_INVALID_ZIP` or `ARCHIVE_CHECKSUM_MISMATCH` for
+`ARCHIVE_UNSAFE_PATH`, `ARCHIVE_INVALID_ZIP` or `ARCHIVE_TOO_LARGE_EXPANDED` for
 the corresponding validation failure. The upload limit applies while reading
 the multipart body, not after buffering an unbounded request.
 
@@ -285,9 +286,9 @@ force, including `--network none`; `/tmp` remains the writable tmpfs. PostgreSQL
 remains the queue and the claim transaction the serialization point. Retries
 occur only after lease loss.
 
-Error-code summary for archive validation: `PAYLOAD_TOO_LARGE` (compressed size),
-`ARCHIVE_TOO_MANY_ENTRIES`, `ARCHIVE_UNSAFE_PATH`, `ARCHIVE_INVALID_ZIP`, and
-`ARCHIVE_CHECKSUM_MISMATCH`. Not found or not owned is `404 NOT_FOUND`.
+Error-code summary for archive upload validation: `PAYLOAD_TOO_LARGE` (compressed
+size), `ARCHIVE_TOO_MANY_ENTRIES`, `ARCHIVE_UNSAFE_PATH`, `ARCHIVE_INVALID_ZIP`,
+and `ARCHIVE_TOO_LARGE_EXPANDED`. Not found or not owned is `404 NOT_FOUND`.
 
 ### `GET /jobs`
 
