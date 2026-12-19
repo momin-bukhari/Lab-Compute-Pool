@@ -46,15 +46,18 @@
     "passport": "0.7.0",
     "passport-jwt": "4.0.1",
     "reflect-metadata": "0.2.2",
-    "rxjs": "7.8.2"
+    "rxjs": "7.8.2",
+    "yauzl": "^3.4.0"
   },
   "devDependencies": {
     "@nestjs/testing": "11.2.12",
     "@types/express": "^5.0.6",
     "@types/jest": "29.5.14",
+    "@types/multer": "^2.3.0",
     "@types/node": "22.20.0",
     "@types/passport-jwt": "^4.0.1",
     "@types/supertest": "6.0.3",
+    "@types/yauzl": "^3.4.0",
     "eslint": "9.39.1",
     "jest": "29.7.0",
     "prettier": "3.7.4",
