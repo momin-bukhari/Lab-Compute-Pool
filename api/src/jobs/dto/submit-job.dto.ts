@@ -6,8 +6,9 @@ import {
   IsIn,
   IsInt,
   IsNotEmpty,
-  IsNumber,
   IsOptional,
+  IsNumber,
+  Matches,
   IsString,
   Max,
   MaxLength,
@@ -74,6 +75,10 @@ class IsMultipleOfStepConstraint implements ValidatorConstraintInterface {
  * docs/API_CONTRACT.md for the documented limitation.
  */
 export class SubmitJobDto {
+  @IsOptional()
+  @IsString()
+  @Matches(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i, { message: 'archive_id must be a UUID v4' })
+  archive_id?: string;
   /**
    * Docker image reference, for example "alpine:3". Must match an approved image
    * on the allow-list. A tag or a digest-pinned reference is accepted; an

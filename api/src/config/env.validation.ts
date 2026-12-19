@@ -123,6 +123,10 @@ export class EnvironmentVariables {
   @IsString()
   @IsOptional()
   DEV_WORKER_MEM_TOTAL?: string;
+
+  @IsString()
+  @IsNotEmpty({ message: 'ARCHIVE_STORAGE_DIR must not be empty' })
+  ARCHIVE_STORAGE_DIR: string = './storage/archives';
 }
 
 /**
