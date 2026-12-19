@@ -17,3 +17,4 @@ Thumbs.db
 # Prisma local artefacts
 prisma/*.db
 prisma/*.db-journal
+storage/

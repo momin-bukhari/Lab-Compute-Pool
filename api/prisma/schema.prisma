@@ -78,6 +78,12 @@ enum ImageStatus {
   BLOCKED
 }
 
+enum JobArchiveStatus {
+  UPLOADING
+  READY
+  EXPIRED
+}
+
 enum RequestStatus {
   PENDING
   APPROVED
@@ -148,6 +154,7 @@ model User {
 
   sessions      Session[]
   jobs          Job[]
+  archives      JobArchive[]
   addedImages   Image[]
   adminActions AdminAction[]
   imageRequestsRequested ImageRequest[] @relation("ImageRequestRequester")
@@ -374,6 +381,7 @@ model Job {
   attempts JobAttempt[]
   lease    JobLease?
   events   JobEvent[]
+  archive  JobArchive?
 
   /// The claim query filters on status and orders by priority then submission
   /// time. This composite index lets PostgreSQL read the queue in exactly that
@@ -383,6 +391,24 @@ model Job {
   @@index([status, priority, submittedAt])
   @@index([userId, submittedAt])
   @@map("jobs")
+}
+
+/// Private user input archive retained across lease-loss retries.
+model JobArchive {
+  id         String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerId    String           @map("owner_id") @db.Uuid
+  jobId      String?          @unique @map("job_id") @db.Uuid
+  sizeBytes  Int              @default(0) @map("size_bytes")
+  sha256     String           @default("")
+  storageKey String           @unique @map("storage_key")
+  status     JobArchiveStatus @default(UPLOADING)
+  expiresAt  DateTime         @map("expires_at") @db.Timestamptz(3)
+  createdAt  DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  owner      User             @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  job        Job?             @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([status, expiresAt])
+  @@map("job_archives")
 }
 
 /// One execution attempt of a job on one machine.
