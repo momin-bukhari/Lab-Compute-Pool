@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException } from '@nestjs/common';
 import { Image, ImageStatus, JobStatus, UserRole } from '@prisma/client';
 import {
   ImageNotAllowedException,
@@ -46,6 +47,10 @@ export class JobsService {
    * the claim transaction does not need to re-validate it.
    */
   async submitJob(userId: string, dto: SubmitJobDto): Promise<SubmitJobResponse> {
+    const inline = dto.command[0] === 'sh' && dto.command[1] === '-c';
+    if (Boolean(dto.archive_id) === inline) {
+      throw new BadRequestException({ statusCode: 400, code: 'VALIDATION_ERROR', message: 'Select exactly one job input mode' });
+    }
     const image = await this.resolveApprovedImage(dto);
 
     const job = await this.repository.createQueuedJob({
@@ -56,6 +61,7 @@ export class JobsService {
       memoryMb: dto.memory_mb,
       timeoutS: dto.timeout_s,
       maxAttempts: DEFAULT_MAX_ATTEMPTS,
+      archiveId: dto.archive_id,
     });
 
     this.logger.log(`Job ${job.id} queued for user ${userId} on image ${image.name}`);
@@ -272,6 +278,7 @@ export class JobsService {
       // The include loads the newest attempt only, so this is the machine the
       // job is on right now, or null while it is still waiting to be claimed.
       worker_id: job.attempts[0]?.workerId ?? null,
+      input_archive: job.archive ? { id: job.archive.id, size_bytes: job.archive.sizeBytes, sha256: job.archive.sha256 } : null,
     };
   }
 }

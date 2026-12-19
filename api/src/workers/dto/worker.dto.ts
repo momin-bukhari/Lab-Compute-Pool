@@ -142,6 +142,7 @@ export interface ClaimedJobSpec {
   memory_mb: number;
   timeout_s: number;
   lease_expires_at: string;
+  input_archive?: { id: string; size_bytes: number; sha256: string };
 }
 
 /** Worker heartbeat response. Commands stay empty until M3 wires cancellation. */

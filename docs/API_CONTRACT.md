@@ -151,8 +151,8 @@ Request:
 | `memory_mb` | Integer, 1 to 8192. |
 | `timeout_s` | Integer, 60 to 86400. |
 
-**The inline-script convention.** There is no archive upload, so a submission
-carries its source in the `command` array. The dashboard therefore sends
+**The inline-script convention.** Inline submissions carry their source in the
+`command` array. The dashboard therefore sends
 `["sh", "-c", "<script>"]`: the script is the third element and the container
 runs it with the shell. This is the honest shape of the current contract, and
 it is what bounds the script at **4096 characters** — the API's per-argument
@@ -278,6 +278,11 @@ persistent directory for deployment; the local Compose API uses
 `/var/lib/labpool/archives` backed by the named `archive-data` volume.
 `JobArchive` stores `owner_id`, `size_bytes`, `sha256`, `storage_key`, `status`
 (`UPLOADING`, `READY`, `EXPIRED`), nullable `job_id` and `expires_at`.
+The Go worker downloads and verifies the archive, extracts each attempt into a
+private workspace, and removes that workspace after the run. When the worker
+uses a Docker socket from a container, `WORKER_WORKSPACE_DIR` must be a host
+bind mount at the same absolute path inside the worker and the Docker host; the
+local Compose stack configures `/tmp/labpool-worker-workspaces` for this purpose.
 
 The cleanup sweep runs every five minutes. It deletes stale `UPLOADING` rows
 and their temporary files after one hour, expired unattached archives, and
@@ -287,7 +292,7 @@ expiry timestamp. Attached archives are retained through the job's terminal
 state and for seven further days. Missing files count as already removed; the
 row is still deleted. Cleanup logs the number of rows removed per sweep.
 
-The worker validates checksum and ZIP limits, extracts files into an isolated
+The worker validates the checksum and ZIP limits, extracts files into an isolated
 attempt workspace, and runs with that workspace mounted read-only at `/workspace`
 and used as the working directory. Existing hardened Docker flags remain in
 force, including `--network none`; `/tmp` remains the writable tmpfs. PostgreSQL
@@ -327,7 +332,8 @@ Response `200`:
       "submitted_at": "2026-12-02T10:00:00.000Z",
       "started_at": null,
       "finished_at": null,
-      "worker_id": null
+      "worker_id": null,
+      "input_archive": null
     }
   ],
   "total": 1,
@@ -341,6 +347,9 @@ while the job has never been dispatched. It is an id rather than a hostname
 because a hostname is a property of the pool's membership: a client resolves it
 against `GET /catalog/workers`, which is the same source of truth the attempts
 table uses.
+
+`input_archive` is `null` for inline jobs. For archive jobs it is
+`{ "id": "uuid", "size_bytes": 18432, "sha256": "<64 lowercase hex characters>" }`.
 
 ### `GET /jobs/:id`
 
@@ -363,6 +372,7 @@ Response `200`:
   "started_at": "2026-12-02T10:00:02.000Z",
   "finished_at": "2026-12-02T10:00:04.000Z",
   "worker_id": "uuid",
+  "input_archive": null,
   "owner": { "id": "uuid", "email": "student@labpool.local", "display_name": "Development Student" },
   "failure_reason": null,
   "cancelled_at": null,

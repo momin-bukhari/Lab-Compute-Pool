@@ -6,6 +6,7 @@ import { WorkersService } from './workers.service';
 import { WorkersRepository } from './workers.repository';
 import { LeaseReaperService } from './lease-reaper.service';
 import { RequestsModule } from '../requests/requests.module';
+import { ArchivesRepository } from '../archives/archives.repository';
 
 /**
  * The worker-facing plane: claim, heartbeat, log ingest and completion.
@@ -20,6 +21,7 @@ import { RequestsModule } from '../requests/requests.module';
   providers: [
     WorkersService,
     WorkersRepository,
+    ArchivesRepository,
     LeaseReaperService,
     WorkerAuthGuard,
     ApprovedWorkerAuthGuard,

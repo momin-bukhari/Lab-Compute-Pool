@@ -17,12 +17,17 @@
 package runner
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"labpool/worker/internal/api"
@@ -32,12 +37,17 @@ import (
 // constructed once in main from DOCKER_BIN and holds no per-job state; each
 // job runs in its own Process.
 type Runner struct {
-	dockerBin string
+	dockerBin   string
+	workspaceDir string
 }
 
 // New returns a Runner that shells out to dockerBin.
 func New(dockerBin string) *Runner {
-	return &Runner{dockerBin: dockerBin}
+	workspaceDir := os.Getenv("WORKER_WORKSPACE_DIR")
+	if workspaceDir == "" {
+		workspaceDir = os.TempDir()
+	}
+	return &Runner{dockerBin: dockerBin, workspaceDir: workspaceDir}
 }
 
 // BuildArgs produces the complete hardened invocation for spec as the exact
@@ -59,8 +69,14 @@ func (r *Runner) BuildArgs(spec api.JobSpec) []string {
 		"--security-opt", "no-new-privileges",
 		"--user", "1000",
 		"--name", containerName(spec),
-		spec.Image,
 	}
+	if spec.InputArchive != nil {
+		args = append(args,
+			"--mount", "type=bind,src="+spec.ArchivePath+",dst=/workspace,readonly",
+			"--workdir", "/workspace",
+		)
+	}
+	args = append(args, spec.Image)
 	return append(args, spec.Command...)
 }
 
@@ -80,6 +96,15 @@ func (r *Runner) Start(ctx context.Context, spec api.JobSpec, emit func(api.LogL
 	if emit == nil {
 		emit = func(api.LogLine) {}
 	}
+	workspace := ""
+	if spec.InputArchive != nil {
+		var err error
+		workspace, err = extractArchive(spec.ArchivePath, r.workspaceDir)
+		if err != nil {
+			return nil, fmt.Errorf("runner: extract input archive: %w", err)
+		}
+		spec.ArchivePath = workspace
+	}
 	args := r.BuildArgs(spec)
 	p := &Process{
 		dockerBin:   r.dockerBin,
@@ -89,9 +114,13 @@ func (r *Runner) Start(ctx context.Context, spec api.JobSpec, emit func(api.LogL
 		watcherDone: make(chan struct{}),
 	}
 	p.cmd = exec.Command(args[0], args[1:]...)
+	p.cleanupDir = workspace
 	p.cmd.Stdout = p.out
 	p.cmd.Stderr = p.errw
 	if err := p.cmd.Start(); err != nil {
+		if workspace != "" {
+			_ = removeWorkspace(workspace)
+		}
 		return nil, fmt.Errorf("runner: start %s: %w", p.name, err)
 	}
 
@@ -128,6 +157,7 @@ type Process struct {
 	cancel      context.CancelFunc
 	watcherDone chan struct{}
 	timedOut    bool
+	cleanupDir string
 }
 
 // Wait blocks until the container exits, flushes any final partial output
@@ -139,7 +169,116 @@ func (p *Process) Wait() (int, bool) {
 	p.errw.flush()
 	p.cancel()
 	<-p.watcherDone
+	if p.cleanupDir != "" {
+		_ = removeWorkspace(p.cleanupDir)
+	}
 	return exitCode(err), p.timedOut
+}
+
+func extractArchive(archivePath, workspaceDir string) (string, error) {
+	r, err := zip.OpenReader(archivePath)
+	if err != nil {
+		return "", err
+	}
+	defer r.Close()
+	if len(r.File) > 500 {
+		return "", fmt.Errorf("archive has too many files")
+	}
+	if err := os.MkdirAll(workspaceDir, 0700); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(workspaceDir, "labpool-workspace-*")
+	if err != nil {
+		return "", err
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = removeWorkspace(dir)
+		}
+	}()
+	var expanded int64
+	for _, f := range r.File {
+		name := strings.ReplaceAll(f.Name, "\\", "/")
+		clean := filepath.Clean(name)
+		if name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, "\\") ||
+			(len(name) >= 2 && name[1] == ':') || clean == ".." ||
+			strings.HasPrefix(clean, ".."+string(filepath.Separator)) || f.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("unsafe archive path")
+		}
+		if f.UncompressedSize64 > 20<<20 {
+			return "", fmt.Errorf("archive file too large")
+		}
+		expanded += int64(f.UncompressedSize64)
+		if expanded > 50<<20 {
+			return "", fmt.Errorf("archive expanded size too large")
+		}
+		dst := filepath.Join(dir, clean)
+		if f.FileInfo().IsDir() {
+			if err := os.MkdirAll(dst, 0700); err != nil {
+				return "", err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
+			return "", err
+		}
+		in, err := f.Open()
+		if err != nil {
+			return "", err
+		}
+		out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			_ = in.Close()
+			return "", err
+		}
+		copied, copyErr := io.Copy(out, io.LimitReader(in, int64(f.UncompressedSize64)+1))
+		inErr, outErr := in.Close(), out.Close()
+		if copyErr != nil {
+			return "", copyErr
+		}
+		if uint64(copied) != f.UncompressedSize64 {
+			return "", fmt.Errorf("archive entry size mismatch")
+		}
+		if inErr != nil {
+			return "", inErr
+		}
+		if outErr != nil {
+			return "", outErr
+		}
+	}
+	// Job containers run as UID 1000 and Docker accesses bind sources on the
+	// host. Assign the private tree to that UID so it can read the workspace.
+	if err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if err := os.Chown(path, 1000, 1000); err != nil {
+			return err
+		}
+		mode := os.FileMode(0400)
+		if entry.IsDir() {
+			mode = 0500
+		}
+		return os.Chmod(path, mode)
+	}); err != nil {
+		return "", err
+	}
+	cleanup = false
+	return dir, nil
+}
+
+func removeWorkspace(dir string) error {
+	_ = filepath.WalkDir(dir, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return os.Chmod(path, 0700)
+		}
+		return os.Chmod(path, 0600)
+	})
+	return os.RemoveAll(dir)
 }
 
 // kill terminates the container by name. Errors are ignored: the container

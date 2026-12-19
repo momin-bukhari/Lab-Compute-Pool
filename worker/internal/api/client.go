@@ -18,26 +18,37 @@ package api
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
 
 // JobSpec is the job granted by a successful claim (200).
 type JobSpec struct {
-	JobID          string    `json:"job_id"`
-	AttemptNo      int       `json:"attempt_no"`
-	Image          string    `json:"image"`
-	Command        []string  `json:"command"`
-	CPU            float64   `json:"cpu"`
-	MemoryMB       int       `json:"memory_mb"`
-	TimeoutS       int       `json:"timeout_s"`
-	LeaseExpiresAt time.Time `json:"lease_expires_at"`
+	JobID          string        `json:"job_id"`
+	AttemptNo      int           `json:"attempt_no"`
+	Image          string        `json:"image"`
+	Command        []string      `json:"command"`
+	CPU            float64       `json:"cpu"`
+	MemoryMB       int           `json:"memory_mb"`
+	TimeoutS       int           `json:"timeout_s"`
+	LeaseExpiresAt time.Time     `json:"lease_expires_at"`
+	InputArchive   *InputArchive `json:"input_archive,omitempty"`
+	ArchivePath    string        `json:"-"`
+}
+
+type InputArchive struct {
+	ID string `json:"id"`
+	SizeBytes int64 `json:"size_bytes"`
+	SHA256 string `json:"sha256"`
 }
 
 // LogLine is one line of container output inside an events batch.
@@ -168,6 +179,50 @@ func (c *Client) Claim() (JobSpec, bool, error) {
 		return JobSpec{}, false, fmt.Errorf("api: POST %s: decode response: %w", path, err)
 	}
 	return spec, true, nil
+}
+
+// DownloadArchive fetches and verifies the input for a claimed attempt.
+func (c *Client) DownloadArchive(spec JobSpec) (string, error) {
+	path := c.workerPath("jobs/" + url.PathEscape(spec.JobID) + "/attempts/" + fmt.Sprint(spec.AttemptNo) + "/archive")
+	req, err := http.NewRequest(http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("api: GET %s: %w", path, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+		return "", newStatusError(path, resp.StatusCode, body)
+	}
+	if spec.InputArchive == nil || resp.Header.Get("X-Archive-Sha256") != spec.InputArchive.SHA256 {
+		return "", fmt.Errorf("api: archive checksum header mismatch")
+	}
+	f, err := os.CreateTemp("", "labpool-input-*.zip")
+	if err != nil {
+		return "", err
+	}
+	ok := false
+	defer func() { if !ok { _ = os.Remove(f.Name()) } }()
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, spec.InputArchive.SizeBytes+1))
+	if err == nil && n != spec.InputArchive.SizeBytes {
+		err = fmt.Errorf("api: archive size mismatch: got %d want %d", n, spec.InputArchive.SizeBytes)
+	}
+	if err == nil && hex.EncodeToString(h.Sum(nil)) != spec.InputArchive.SHA256 {
+		err = fmt.Errorf("api: archive checksum mismatch")
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return "", err
+	}
+	ok = true
+	return f.Name(), nil
 }
 
 // Heartbeat pushes the worker's load/occupancy snapshot and returns any

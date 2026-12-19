@@ -7,14 +7,21 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Get,
   Req,
   Res,
   UseGuards,
 } from '@nestjs/common';
 import { Response } from 'express';
+import { createReadStream, existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { ApprovedWorkerAuthGuard } from '../common/guards/approved-worker-auth.guard';
 import { WorkerAuthGuard } from '../common/guards/worker-auth.guard';
 import { WorkersService } from './workers.service';
+import { ArchivesRepository } from '../archives/archives.repository';
+import { archiveStorageDirectory } from '../archives/archive-storage';
+import { ConfigService } from '@nestjs/config';
+import { LeaseLostException, ResourceNotFoundException } from '../common/exceptions/domain.exceptions';
 import { EnrollWorkerDto } from '../requests/dto/request.dto';
 import { RequestsService } from '../requests/requests.service';
 import { ConfigType } from '@nestjs/config';
@@ -58,7 +65,29 @@ export class WorkersController {
     private readonly workersService: WorkersService,
     private readonly requestsService: RequestsService,
     @Inject(configuration.KEY) private readonly config: ConfigType<typeof configuration>,
+    private readonly archivesRepository: ArchivesRepository,
+    private readonly configService: ConfigService,
   ) {}
+
+  @Get(':id/jobs/:jobId/attempts/:attemptNo/archive')
+  @UseGuards(WorkerAuthGuard)
+  async downloadArchive(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) workerId: string,
+    @Param('jobId', new ParseUUIDPipe({ version: '4' })) jobId: string,
+    @Param('attemptNo') attemptNoText: string,
+    @Res() response: Response,
+  ): Promise<void> {
+    const attemptNo = Number(attemptNoText);
+    if (!Number.isInteger(attemptNo) || attemptNo < 1) throw new ResourceNotFoundException('Attempt not found');
+    const result = await this.archivesRepository.findForAttempt({ workerId, jobId, attemptNo });
+    if (result.kind === 'missing') throw new ResourceNotFoundException('Archive not found');
+    if (result.kind === 'lease-lost') throw new LeaseLostException();
+    const filePath = join(archiveStorageDirectory(this.configService), result.archive.storageKey);
+    if (!existsSync(filePath)) throw new ResourceNotFoundException('Archive not found');
+    response.setHeader('Content-Type', 'application/octet-stream');
+    response.setHeader('X-Archive-Sha256', result.archive.sha256);
+    createReadStream(filePath).pipe(response);
+  }
 
   @Post('enroll')
   @HttpCode(HttpStatus.OK)

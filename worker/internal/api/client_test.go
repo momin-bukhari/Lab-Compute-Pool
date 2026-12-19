@@ -9,16 +9,38 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"testing"
 	"time"
 )
 
 const testWorkerID = "11111111-1111-4111-8111-111111111111"
+
+func TestDownloadArchiveVerifiesAndStoresBytes(t *testing.T) {
+	contents := []byte("zip bytes")
+	sum := sha256.Sum256(contents)
+	checksum := hex.EncodeToString(sum[:])
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/workers/"+testWorkerID+"/jobs/job/attempts/2/archive" { t.Errorf("unexpected request %s %s", r.Method, r.URL.Path) }
+		if r.Header.Get("Authorization") != "Bearer token" { t.Errorf("missing worker auth") }
+		w.Header().Set("X-Archive-Sha256", checksum)
+		_, _ = w.Write(contents)
+	}))
+	defer server.Close()
+	c := NewClient(server.URL, testWorkerID, "token")
+	path, err := c.DownloadArchive(JobSpec{JobID: "job", AttemptNo: 2, InputArchive: &InputArchive{SizeBytes: int64(len(contents)), SHA256: checksum}})
+	if err != nil { t.Fatal(err) }
+	defer os.Remove(path)
+	got, err := os.ReadFile(path); if err != nil { t.Fatal(err) }
+	if string(got) != string(contents) { t.Fatalf("archive = %q, want %q", got, contents) }
+}
 
 func statusError(code int) *StatusError {
 	return &StatusError{Method: http.MethodPost, Path: "/workers/x/claim", Status: code, Body: "body"}

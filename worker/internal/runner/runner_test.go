@@ -8,6 +8,7 @@
 package runner
 
 import (
+	"archive/zip"
 	"context"
 	"os"
 	"path/filepath"
@@ -64,6 +65,59 @@ func TestBuildArgsPinsHardenedFlagSet(t *testing.T) {
 				t.Errorf("BuildArgs:\n got: %s\nwant: %s", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestArchiveArgsKeepNetworkDisabledAndMountWorkspaceReadOnly(t *testing.T) {
+	spec := api.JobSpec{
+		JobID: "abc", AttemptNo: 2, Image: "python:3", Command: []string{"python", "main.py"},
+		CPU: 1, MemoryMB: 512, TimeoutS: 60, InputArchive: &api.InputArchive{}, ArchivePath: "/tmp/workspace",
+	}
+	args := New("docker").BuildArgs(spec)
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"--network none", "type=bind,src=/tmp/workspace,dst=/workspace,readonly", "--workdir /workspace", "--read-only"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("archive args %q missing %q", joined, want)
+		}
+	}
+}
+
+func TestExtractArchiveAndRejectTraversal(t *testing.T) {
+	makeZip := func(name string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "input.zip")
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		z := zip.NewWriter(f)
+		entry, err := z.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = entry.Write([]byte("contents"))
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	dir, err := extractArchive(makeZip("src/main.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	contents, err := os.ReadFile(filepath.Join(dir, "src", "main.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(contents) != "contents" {
+		t.Fatalf("extracted contents = %q", contents)
+	}
+	if _, err := extractArchive(makeZip("../escape")); err == nil {
+		t.Fatal("expected traversal path rejection")
 	}
 }
 
