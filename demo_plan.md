@@ -307,14 +307,14 @@ The API container writes to `/var/lib/labpool/archives`. Verify a private writab
 
 | Evidence | Value |
 |---|---|
-| Release commit, rehearsal date, presenter and PC | Pending |
+| Application revision and browser check | `0cdfd1f` deployed to Vercel on 2026-12-19. Render revision, presenter and demo PC still require confirmation. |
 | Public Vercel URL and Render readiness URL | https://lab-compute-pool.vercel.app and https://lab-compute-pool.onrender.com/health/ready |
 | Public A job ID, live first line, UID and exit code | Pending |
 | Public B job ID, observed requeue interval and both attempt outcomes | Pending |
 | Local A and B job IDs on the release revision | Pending |
-| Public and local run C job IDs and invalid ZIP rejection | Pending |
+| Public and local run C job IDs and invalid ZIP rejection | Public Chrome submission of invalid.zip returned HTTP 400 from POST /jobs/archives. Valid ZIP runs pending. |
 | Live API checks on 2026-12-19 | Both demo roles confirmed. Admin requests and machine inventory returned 200 for the admin and 403 for the student. Both catalog images returned digests. No recent worker heartbeat. |
-| Desktop and mobile checks | Chrome at 375 and 1280 pixels with a mock API. Checked request forms, admin inventory, student redirect and ZIP mode. |
+| Desktop and mobile checks | Public Chrome sign-in at 1280 pixels loaded admin requests, images and workers. At 375 pixels the student opened Submit Job and uploaded the invalid ZIP. Both sessions signed out. Mock API checks also covered the student redirect from /admin and request forms. |
 | Evaluator login handoff location (reference only) | Private `api/.env.demo-seed` on the deployment host. Presenter receipt pending. |
 
 ### Failure diagnosis
