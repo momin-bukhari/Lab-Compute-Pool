@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { listCatalog } from '../api/catalog';
-import { apiFetch, getStoredToken } from '../api/client';
+import { API_BASE, apiFetch, getStoredToken } from '../api/client';
 import { StatusChip } from '../components/JobStatusChip';
 import { formatMemory, formatTimestamp } from '../lib/format';
 import { useAuth } from '../state/auth';
@@ -32,6 +32,7 @@ interface Machine {
   cpuTotal: number;
   memTotal: number;
   lastSeen: string | null;
+  runtimeStatus: 'OFFLINE' | 'IDLE' | 'RUNNING' | 'BUSY';
 }
 
 interface Image {
@@ -72,7 +73,7 @@ function Row({
   actions?: ReactNode;
 }) {
   const tone =
-    status === 'PENDING' ? 'pending' : ['APPROVED', 'ALLOWLISTED'].includes(status) ? 'accent' : 'failure';
+    ['PENDING', 'Waiting for enrollment', 'Offline'].includes(status) ? 'pending' : ['APPROVED', 'ALLOWLISTED', 'Online'].includes(status) ? 'accent' : 'failure';
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 p-4">
       <div className="min-w-0 flex-1 basis-64 space-y-1 wrap-anywhere text-ink-muted">
@@ -102,10 +103,20 @@ function RequestForm({ machine = false }: { machine?: boolean }) {
     },
     onSuccess: () => {
       setValue('');
+      setCopied(false);
       return client.invalidateQueries({ queryKey: ['requests'] });
     },
   });
   const enrollment = create.data;
+  const [copied, setCopied] = useState(false);
+  const shellQuote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+  const setupCommand = enrollment
+    ? [
+        'bash worker/setup.sh',
+        shellQuote(new URL(API_BASE, window.location.href).href),
+        shellQuote(enrollment.request.hostname),
+      ].join(' ')
+    : '';
   return (
     <form
       className="min-w-0 space-y-3 rounded-chip border border-hairline bg-panel p-4 text-sm"
@@ -127,7 +138,7 @@ function RequestForm({ machine = false }: { machine?: boolean }) {
         />
       </label>
       <button disabled={!value.trim() || create.isPending} className="ui-button ui-button-primary">
-        {create.isPending ? 'Submitting…' : machine ? 'Generate enrollment code' : 'Request image'}
+        {create.isPending ? 'Submitting…' : machine ? 'Authorize worker' : 'Request image'}
       </button>
       {create.error && (
         <p role="alert" className="text-failure">
@@ -136,15 +147,25 @@ function RequestForm({ machine = false }: { machine?: boolean }) {
       )}
       {create.isSuccess && (
         <p role="status" className="text-accent">
-          Request submitted.
+          {machine ? 'Worker authorized.' : 'Request submitted.'}
         </p>
       )}
       {enrollment && (
         <div className="space-y-2 wrap-anywhere bg-canvas p-3">
           <p>
-            Save this one-time code to enroll <strong>{enrollment.request.hostname}</strong> before{' '}
+            Run this command from the repo root on the worker PC, then paste the one-time code before{' '}
             {formatTimestamp(enrollment.enrollment_expires_at)}. It appears only here.
           </p>
+          <code className="block select-all">{setupCommand}</code>
+          <button type="button" className="ui-button ui-button-secondary" onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(setupCommand);
+              setCopied(true);
+            } catch {
+              setCopied(false);
+            }
+          }}>{copied ? 'Copied' : 'Copy setup command'}</button>
+          <p>Enrollment code</p>
           <code className="block select-all">{enrollment.enrollment_code}</code>
         </div>
       )}
@@ -193,7 +214,8 @@ function RequestList({
       ) : (
         rows?.map((row) => {
           const machine = row.kind === 'machines';
-          const awaitingEnrollment = machine && !row.workerId && row.status === 'PENDING';
+          const awaitingEnrollment = machine && !row.workerId;
+          const authorized = awaitingEnrollment && row.status === 'APPROVED';
           function decide(decision: 'APPROVED' | 'REJECTED') {
             controls?.run({
               path: '/admin/requests/' + row.kind + '/' + row.id + '/decision',
@@ -205,23 +227,25 @@ function RequestList({
             <Row
               key={row.id}
               title={row.name}
-              status={row.status}
+              status={authorized && controls ? 'Waiting for enrollment' : row.status}
               actions={
                 controls && (
                   <>
-                    <button
-                      className="ui-button ui-button-primary"
-                      disabled={controls.busy || awaitingEnrollment}
-                      onClick={() => decide('APPROVED')}
-                    >
-                      Approve
-                    </button>
+                    {!authorized && (
+                      <button
+                        className="ui-button ui-button-primary"
+                        disabled={controls.busy || awaitingEnrollment}
+                        onClick={() => decide('APPROVED')}
+                      >
+                        Approve
+                      </button>
+                    )}
                     <button
                       className="ui-button ui-button-secondary"
                       disabled={controls.busy}
                       onClick={() => decide('REJECTED')}
                     >
-                      Reject
+                      {authorized ? 'Cancel authorization' : 'Reject'}
                     </button>
                   </>
                 )
@@ -235,7 +259,7 @@ function RequestList({
                   Requested by {row.requester.displayName} · {row.requester.email}
                 </p>
               )}
-              {awaitingEnrollment && (
+              {awaitingEnrollment && !authorized && row.status === 'PENDING' && (
                 <p className="text-pending">Waiting for worker enrollment before approval.</p>
               )}
               {row.workerId && <p className="font-mono text-xs">Worker ID {row.workerId}</p>}
@@ -323,7 +347,7 @@ export function AdminPage() {
               <Row
                 key={machine.id}
                 title={machine.hostname}
-                status={machine.approvalStatus}
+                status={machine.approvalStatus === 'APPROVED' ? (machine.runtimeStatus === 'OFFLINE' ? 'Offline' : 'Online') : machine.approvalStatus}
                 actions={
                   <>
                     {machine.approvalStatus === 'PENDING' && standalone && (

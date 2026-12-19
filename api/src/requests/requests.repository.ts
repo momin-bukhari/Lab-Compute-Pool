@@ -17,13 +17,28 @@ export class RequestsRepository {
     codeHash: string;
     expiresAt: Date;
   }) {
-    return this.prisma.machineAssociationRequest.create({
-      data: {
-        requesterId: input.requesterId,
-        hostname: input.hostname,
-        enrollmentCodeHash: input.codeHash,
-        enrollmentExpiresAt: input.expiresAt,
-      },
+    return this.prisma.$transaction(async (tx) => {
+      const row = await tx.machineAssociationRequest.create({
+        data: {
+          requesterId: input.requesterId,
+          hostname: input.hostname,
+          status: 'APPROVED',
+          decidedBy: input.requesterId,
+          decidedAt: new Date(),
+          enrollmentCodeHash: input.codeHash,
+          enrollmentExpiresAt: input.expiresAt,
+        },
+      });
+      await tx.adminAction.create({
+        data: {
+          actorId: input.requesterId,
+          action: 'MACHINE_REQUEST_DECISION',
+          targetType: 'MACHINE_ASSOCIATION_REQUEST',
+          targetId: row.id,
+          decision: 'APPROVED',
+        },
+      });
+      return row;
     });
   }
 
@@ -53,7 +68,12 @@ export class RequestsRepository {
         orderBy: { createdAt: 'asc' },
       }),
       this.prisma.machineAssociationRequest.findMany({
-        where: { status: 'PENDING' },
+        where: {
+          OR: [
+            { status: 'PENDING' },
+            { status: 'APPROVED', enrollmentUsedAt: null, enrollmentExpiresAt: { gt: new Date() }, workerId: null },
+          ],
+        },
         include: {
           requester: { select: { id: true, displayName: true, email: true } },
           worker: { select: { id: true } },
@@ -109,7 +129,10 @@ export class RequestsRepository {
       await tx.$queryRaw`SELECT id FROM machine_association_requests WHERE id = ${input.id}::uuid FOR UPDATE`;
       const row = await tx.machineAssociationRequest.findUnique({ where: { id: input.id } });
       if (!row) return false;
-      if (row.status !== 'PENDING') return false;
+      const cancelAuthorization =
+        row.status === 'APPROVED' && !row.enrollmentUsedAt && !row.workerId &&
+        input.decision === 'REJECTED';
+      if (row.status !== 'PENDING' && !cancelAuthorization) return false;
       if (!row.workerId && input.decision === 'APPROVED') {
         throw new StateConflictException('Enroll the machine before approving it');
       }
@@ -171,7 +194,7 @@ export class RequestsRepository {
           enrollmentCodeHash: codeHash,
           enrollmentUsedAt: null,
           enrollmentExpiresAt: { gt: new Date() },
-          status: 'PENDING',
+          status: { in: ['PENDING', 'APPROVED'] },
           hostname,
         },
       });
@@ -182,7 +205,7 @@ export class RequestsRepository {
         fresh.enrollmentUsedAt ||
         !fresh.enrollmentExpiresAt ||
         fresh.enrollmentExpiresAt <= new Date() ||
-        fresh.status !== 'PENDING'
+        (fresh.status !== 'PENDING' && fresh.status !== 'APPROVED')
       ) {
         return null;
       }
@@ -201,7 +224,7 @@ export class RequestsRepository {
         data: {
           hostname,
           tokenHash,
-          approvalStatus: 'PENDING',
+          approvalStatus: fresh.status,
           runtimeStatus: 'OFFLINE',
           isIdle: true,
           agentVersion,

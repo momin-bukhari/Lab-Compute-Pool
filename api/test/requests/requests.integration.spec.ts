@@ -36,7 +36,7 @@ describeWithDatabase('requests, enrollment and audited decisions (requires Postg
     expect(machine.body.request.enrollmentCodeHash).toBeUndefined();
     const listed = await request(app.getHttpServer()).get('/requests/mine').set('Authorization', `Bearer ${token}`);
     expect(listed.body.image_requests).toHaveLength(1);
-    expect(listed.body.machine_association_requests[0]).toMatchObject({ hostname: 'lab-requests-1', status: 'PENDING' });
+    expect(listed.body.machine_association_requests[0]).toMatchObject({ hostname: 'lab-requests-1', status: 'APPROVED' });
     expect(listed.body.machine_association_requests[0].enrollment_code_hash).toBeUndefined();
   });
 
@@ -47,12 +47,14 @@ describeWithDatabase('requests, enrollment and audited decisions (requires Postg
     const machine = await request(app.getHttpServer()).post('/requests/machines').set('Authorization', `Bearer ${admin}`).send({ hostname: 'lab-requests-2' });
     const approve = await request(app.getHttpServer()).post(`/admin/requests/images/${img.body.id}/decision`).set('Authorization', `Bearer ${admin}`).send({ decision: 'APPROVED', decision_note: 'Reviewed' });
     const reject = await request(app.getHttpServer()).post(`/admin/requests/machines/${machine.body.request.id}/decision`).set('Authorization', `Bearer ${admin}`).send({ decision: 'REJECTED' });
+    await request(app.getHttpServer()).post('/workers/enroll')
+      .send({ enrollment_code: machine.body.enrollment_code, hostname: 'lab-requests-2' }).expect(404);
     expect(approve.status).toBe(200);
     expect(reject.status).toBe(200);
     expect(await prisma.image.findUnique({ where: { name: 'python:3.12' } })).not.toBeNull();
     const duplicate = await request(app.getHttpServer()).post(`/admin/requests/images/${img.body.id}/decision`).set('Authorization', `Bearer ${admin}`).send({ decision: 'REJECTED' });
     expect(duplicate.status).toBe(409);
-    expect(await prisma.adminAction.count()).toBe(2);
+    expect(await prisma.adminAction.count()).toBe(3);
   });
 
   it('denies student access to every request admin action', async () => {
@@ -70,25 +72,23 @@ describeWithDatabase('requests, enrollment and audited decisions (requires Postg
     expect(inventory.status).toBe(403);
   });
 
-  it('enrolls once with a hashed worker token; pending heartbeat works and claim is blocked until approval', async () => {
+  it('enrolls an authorized worker once and allows claims without a second decision', async () => {
     const admin = await login('approver@requests.local', 'ADMIN');
     const machine = await request(app.getHttpServer()).post('/requests/machines').set('Authorization', `Bearer ${admin}`).send({ hostname: 'lab-enrollment-1' });
     const code = machine.body.enrollment_code as string;
+    const pending = await request(app.getHttpServer()).get('/admin/requests/pending')
+      .set('Authorization', `Bearer ${admin}`).expect(200);
+    expect(pending.body.machine_association_requests).toEqual([
+      expect.objectContaining({ id: machine.body.request.id, status: 'APPROVED', worker_id: null }),
+    ]);
     const enroll = await request(app.getHttpServer()).post('/workers/enroll').send({ enrollment_code: code, hostname: 'lab-enrollment-1', cpu_total: 4, mem_total: 8192 });
     expect(enroll.status).toBe(200);
     const worker = await prisma.worker.findUniqueOrThrow({ where: { id: enroll.body.worker_id } });
-    expect(worker.approvalStatus).toBe('PENDING');
+    expect(worker.approvalStatus).toBe('APPROVED');
     expect(worker.tokenHash).not.toBe(enroll.body.worker_token);
     expect(verifyWorkerToken(enroll.body.worker_token, worker.tokenHash, process.env.WORKER_TOKEN_PEPPER ?? '')).toBe(true);
     const heartbeat = await request(app.getHttpServer()).post(`/workers/${worker.id}/heartbeat`).set('Authorization', `Bearer ${enroll.body.worker_token}`).send({ load1: 0, mem_free_mb: 4096, active_jobs: 0, is_idle: true });
-    const claimPending = await request(app.getHttpServer()).post(`/workers/${worker.id}/claim`).set('Authorization', `Bearer ${enroll.body.worker_token}`);
     expect(heartbeat.status).toBe(200);
-    expect(claimPending.status).toBe(403);
-    const approved = await request(app.getHttpServer())
-      .post(`/admin/requests/machines/${machine.body.request.id}/decision`)
-      .set('Authorization', `Bearer ${admin}`)
-      .send({ decision: 'APPROVED' });
-    expect(approved.status).toBe(200);
     const imageId = await createImage(prisma);
     const ownerId = await createUser(prisma, { email: 'job-owner@requests.local' });
     await createQueuedJob(prisma, { userId: ownerId, imageId });
@@ -98,12 +98,16 @@ describeWithDatabase('requests, enrollment and audited decisions (requires Postg
     expect(reused.status).toBe(404);
   });
 
-  it('requires enrollment for approval and disables a rejected worker', async () => {
+  it('preserves separate approval for previously issued pending codes', async () => {
     const admin = await login('reviewer@requests.local', 'ADMIN');
     const hostname = 'rejected-pc';
     const server = app.getHttpServer();
     const machine = await request(server).post('/requests/machines')
       .set('Authorization', `Bearer ${admin}`).send({ hostname }).expect(201);
+    await prisma.machineAssociationRequest.update({
+      where: { id: machine.body.request.id },
+      data: { status: 'PENDING', decidedBy: null, decidedAt: null },
+    });
     const decide = (decision: string) => request(server)
       .post(`/admin/requests/machines/${machine.body.request.id}/decision`)
       .set('Authorization', `Bearer ${admin}`).send({ decision });

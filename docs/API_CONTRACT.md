@@ -695,7 +695,8 @@ requests and read their own request history. An image request body is
 `{ "image": "python:3.12" }`. Only admins can create machine enrollment requests.
 `POST /requests/machines` takes `{ "hostname": "lab-pc-07" }` and returns the
 request, a one-time enrollment code shown only in this response, and its
-expiry (30 minutes). The machine can redeem the code while the issuer is an admin.
+expiry (30 minutes). Issuing the code records the admin’s approval. The machine can
+redeem the code while the issuer is an admin.
 Unused codes from legacy student requests cannot enroll a worker.
 Only a SHA-256 hash of the code is stored. The code is bound to the requested
 hostname and is single use.
@@ -703,26 +704,25 @@ hostname and is single use.
 `GET /requests/mine` returns `image_requests` and
 `machine_association_requests`; each includes status, decision note, decider and
 decision time when decided. `GET /admin/requests/pending` returns both pending
-lists with the requester identity. Admin decision routes are
+lists with the requester identity, including active machine authorizations awaiting
+enrollment. Admin decision routes are
 `POST /admin/requests/images/:id/decision` and
 `POST /admin/requests/machines/:id/decision`, with
 `{ "decision": "APPROVED" | "REJECTED", "decision_note": "optional" }`.
 They reject repeat decisions with `409 INVALID_STATE`. Approving an image request
-adds or re-allows that image in the image catalog. Machine approval requires an
-enrolled worker and returns 409 until enrollment. Approval enables claims and
-rejection revokes the linked pending worker in the same transaction. A request
-can also be rejected before enrollment. Every decision is recorded in
-`admin_actions`.
+adds or re-allows that image in the image catalog. An unused authorization can
+be canceled with a rejected decision. Older pending requests still require a
+separate decision after enrollment. Every decision is recorded in `admin_actions`.
 
 `POST /workers/enroll` is the machine-facing enrollment exchange. It accepts
 `{ "enrollment_code": "...", "hostname": "lab-pc-07", "agent_version": "...",
 "cpu_total": 4, "mem_total": 16384 }` and returns `worker_id` and
-`worker_token`. The worker is created as `PENDING`, linked to the request, and
-stores only the worker token's HMAC hash using `WORKER_TOKEN_PEPPER`. Invalid,
+`worker_token`. The worker is linked to the request and inherits its approval
+status. The API stores only the worker token's HMAC hash using `WORKER_TOKEN_PEPPER`. Invalid,
 expired, already-used, or hostname-mismatched codes return `404 NOT_FOUND`.
-The pending worker may heartbeat but `POST /workers/:id/claim` returns 403 until
-approved. Revoked workers remain unable to claim, and revocation does not delete
-their active lease; the lease reaper preserves the existing recovery behavior.
+A worker using a new authorization can claim once it reports a heartbeat. Older pending workers
+may heartbeat while they wait for approval. Revoked workers remain unable to
+claim, and revocation does not delete their active lease; the lease reaper preserves the existing recovery behavior.
 
 `GET /admin/machines` returns the inventory projection `{ hostname, worker_id,
 capacity: { cpu, mem_mb }, last_heartbeat }`. Admin worker approval, revocation,

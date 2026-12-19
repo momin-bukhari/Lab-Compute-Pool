@@ -187,7 +187,7 @@ curl -isS -X OPTIONS "$RENDER_ORIGIN/jobs" \
 
 **Inputs:** M03 working Docker host, M05 credentials and M06 API origin. **Handoff to M09:** approved UUID, hostname, heartbeat times and the agent's start/stop commands.
 
-On the dedicated Linux demo PC, save the three worker settings from M05 to an owner-readable `worker/.env.demo` file. To enroll a new PC, an admin generates a code under **Administration → Enroll a machine**. Redeem the code on the PC with the requested hostname, then have an admin approve the linked worker. From the project root, run:
+On the dedicated Linux demo PC, save the three worker settings from M05 to an owner-readable `worker/.env.demo` file. To enroll a new PC, an admin selects **Authorize worker** under **Administration → Enroll a machine**. Run the setup command shown there from the repo root on the PC and paste the code when prompted. The script requires Docker, curl and jq on Linux. It saves credentials and starts Docker. When the worker reports its first heartbeat, it can claim jobs. To restart with saved credentials, run `bash worker/setup.sh --start`. From the project root, run:
 
 ```bash
 docker pull alpine:3@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
