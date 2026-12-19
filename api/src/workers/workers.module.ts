@@ -5,6 +5,7 @@ import { WorkersController } from './workers.controller';
 import { WorkersService } from './workers.service';
 import { WorkersRepository } from './workers.repository';
 import { LeaseReaperService } from './lease-reaper.service';
+import { RequestsModule } from '../requests/requests.module';
 
 /**
  * The worker-facing plane: claim, heartbeat, log ingest and completion.
@@ -14,6 +15,7 @@ import { LeaseReaperService } from './lease-reaper.service';
  * mistake is a validation error, while a worker's stale write is a lease conflict.
  */
 @Module({
+  imports: [RequestsModule],
   controllers: [WorkersController],
   providers: [
     WorkersService,

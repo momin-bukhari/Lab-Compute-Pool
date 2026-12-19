@@ -669,6 +669,41 @@ may add one without breaking this contract.
 
 All routes require a session with the `ADMIN` role.
 
+### Student requests and machine enrollment
+
+All `/requests/*` routes require an authenticated user. Students may create image
+and machine association requests and read their own decision outcomes. An image
+request body is `{ "image": "python:3.12" }`; a machine request body is
+`{ "hostname": "lab-pc-07" }`. `POST /requests/machines` returns the request,
+an enrollment code shown only in this response, and its expiry (30 minutes).
+Only a SHA-256 hash of the code is stored. The code is bound to the requested
+hostname and is single use.
+
+`GET /requests/mine` returns `image_requests` and
+`machine_association_requests`; each includes status, decision note, decider and
+decision time when decided. `GET /admin/requests/pending` returns both pending
+lists with the requester identity. Admin decision routes are
+`POST /admin/requests/images/:id/decision` and
+`POST /admin/requests/machines/:id/decision`, with
+`{ "decision": "APPROVED" | "REJECTED", "decision_note": "optional" }`.
+They reject repeat decisions with `409 INVALID_STATE`. Approving an image request
+adds or re-allows that image in the image catalog. Every decision is recorded in
+`admin_actions`.
+
+`POST /workers/enroll` is the machine-facing enrollment exchange. It accepts
+`{ "enrollment_code": "...", "hostname": "lab-pc-07", "agent_version": "...",
+"cpu_total": 4, "mem_total": 16384 }` and returns `worker_id` and
+`worker_token`. The worker is created as `PENDING`, linked to the request, and
+stores only the worker token's HMAC hash using `WORKER_TOKEN_PEPPER`. Invalid,
+expired, already-used, or hostname-mismatched codes return `404 NOT_FOUND`.
+The pending worker may heartbeat but `POST /workers/:id/claim` returns 403 until
+approved. Revoked workers remain unable to claim, and revocation does not delete
+their active lease; the lease reaper preserves the existing recovery behavior.
+
+`GET /admin/machines` returns the inventory projection `{ hostname, worker_id,
+capacity: { cpu, mem_mb }, last_heartbeat }`. Admin worker approval, revocation,
+image creation, and image status changes are also written to `admin_actions`.
+
 ### `GET /workers`
 
 Lists registered workers. Paginated (`limit`, `offset`), optional

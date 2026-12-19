@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   HttpCode,
+  Inject,
   HttpStatus,
   Param,
   ParseUUIDPipe,
@@ -14,6 +15,10 @@ import { Response } from 'express';
 import { ApprovedWorkerAuthGuard } from '../common/guards/approved-worker-auth.guard';
 import { WorkerAuthGuard } from '../common/guards/worker-auth.guard';
 import { WorkersService } from './workers.service';
+import { EnrollWorkerDto } from '../requests/dto/request.dto';
+import { RequestsService } from '../requests/requests.service';
+import { ConfigType } from '@nestjs/config';
+import configuration from '../config/configuration';
 import {
   ClaimedJobSpec,
   CompleteJobDto,
@@ -49,7 +54,17 @@ interface WorkerRequest {
  */
 @Controller('workers')
 export class WorkersController {
-  constructor(private readonly workersService: WorkersService) {}
+  constructor(
+    private readonly workersService: WorkersService,
+    private readonly requestsService: RequestsService,
+    @Inject(configuration.KEY) private readonly config: ConfigType<typeof configuration>,
+  ) {}
+
+  @Post('enroll')
+  @HttpCode(HttpStatus.OK)
+  enroll(@Body() dto: EnrollWorkerDto) {
+    return this.requestsService.enroll(dto, this.config.workerTokenPepper);
+  }
 
   /**
    * Hands out the next job, or answers 204 when the queue has nothing for this
