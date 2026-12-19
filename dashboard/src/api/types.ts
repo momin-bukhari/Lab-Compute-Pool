@@ -52,6 +52,7 @@ export interface JobSummary {
   status: JobStatus;
   image: string;
   command: string[];
+  input_archive?: { id: string; size_bytes: number; sha256: string } | null;
   cpu: number;
   memory_mb: number;
   timeout_s: number;

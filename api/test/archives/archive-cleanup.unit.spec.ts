@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile, access } from 'node:fs/promises';
+import { mkdir, utimes, mkdtemp, rm, writeFile, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 jest.mock('@nestjs/schedule', () => ({ Interval: () => () => undefined }));
@@ -27,7 +27,7 @@ describe('archive cleanup', () => {
     ]));
   });
 
-  it('removes the file before deleting by id and tolerates another sweep deleting the row', async () => {
+  it('keeps a file when the archive is no longer eligible for deletion', async () => {
     const archive = { id: 'archive-1', storageKey: 'archive-file' };
     await writeFile(join(directory, archive.storageKey), 'archive');
     prisma.jobArchive.findMany.mockResolvedValue([archive]);
@@ -35,13 +35,26 @@ describe('archive cleanup', () => {
 
     await service.sweep();
 
-    expect(prisma.jobArchive.deleteMany).toHaveBeenCalledWith({ where: { id: archive.id } });
-    await expect(access(join(directory, archive.storageKey))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(prisma.jobArchive.deleteMany).toHaveBeenCalledWith({ where: expect.objectContaining({ id: archive.id, OR: expect.any(Array) }) });
+    await access(join(directory, archive.storageKey));
   });
 
   it('treats missing files as removed and continues deleting the row', async () => {
     prisma.jobArchive.findMany.mockResolvedValue([{ id: 'missing', storageKey: 'missing-file' }]);
     await expect(service.sweep()).resolves.toBeUndefined();
-    expect(prisma.jobArchive.deleteMany).toHaveBeenCalledWith({ where: { id: 'missing' } });
+    expect(prisma.jobArchive.deleteMany).toHaveBeenCalledWith({ where: expect.objectContaining({ id: 'missing' }) });
+  });
+
+  it('removes interrupted uploads while preserving recent files', async () => {
+    const staging = join(directory, '.incoming');
+    await mkdir(staging);
+    const stale = join(staging, 'old.upload');
+    const fresh = join(staging, 'new.upload');
+    await writeFile(stale, 'partial');
+    await writeFile(fresh, 'partial');
+    await utimes(stale, 0, 0);
+    await service.sweep();
+    await expect(access(stale)).rejects.toMatchObject({ code: 'ENOENT' });
+    await access(fresh);
   });
 });

@@ -706,7 +706,10 @@ lists with the requester identity. Admin decision routes are
 `POST /admin/requests/machines/:id/decision`, with
 `{ "decision": "APPROVED" | "REJECTED", "decision_note": "optional" }`.
 They reject repeat decisions with `409 INVALID_STATE`. Approving an image request
-adds or re-allows that image in the image catalog. Every decision is recorded in
+adds or re-allows that image in the image catalog. Machine approval requires an
+enrolled worker and returns 409 until enrollment. Approval enables claims and
+rejection revokes the linked pending worker in the same transaction. A request
+can also be rejected before enrollment. Every decision is recorded in
 `admin_actions`.
 
 `POST /workers/enroll` is the machine-facing enrollment exchange. It accepts

@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from 'react-router';
+import { AdminPage, RequestsPage } from './pages/RequestsPage';
 import { Layout } from './components/Layout';
 import { JobDetailPage } from './pages/JobDetailPage';
 import { JobsPage } from './pages/JobsPage';
@@ -41,7 +42,9 @@ export function App() {
             <Route path="/login" element={<LoginPage />} />
             <Route element={<RequireSession />}>
               <Route element={<Layout />}>
-                <Route index element={<Navigate to="/jobs" replace />} />
+                <Route index element={<Home />} />
+                <Route path="/requests" element={<RequestsPage />} />
+                <Route path="/admin" element={<RequireAdmin />} />
                 <Route path="/jobs" element={<JobsPage />} />
                 <Route path="/jobs/new" element={<NewJobPage />} />
                 <Route path="/jobs/:id" element={<JobDetailPage />} />
@@ -79,4 +82,14 @@ function RequireSession() {
   }
 
   return <Outlet />;
+}
+
+function Home() {
+  const { user } = useAuth();
+  return <Navigate to={user?.role === 'ADMIN' ? '/admin' : '/jobs'} replace />;
+}
+
+function RequireAdmin() {
+  const { user } = useAuth();
+  return user?.role === 'ADMIN' ? <AdminPage /> : <Navigate to="/jobs" replace />;
 }

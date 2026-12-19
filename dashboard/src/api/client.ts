@@ -91,7 +91,7 @@ export function clearStoredToken(): void {
 
 /** Options accepted by `apiFetch`, on top of the standard `RequestInit`. */
 export interface ApiFetchOptions extends Omit<RequestInit, 'body'> {
-  /** The request body, serialised as JSON. */
+  /** Send FormData directly and encode other bodies as JSON. */
   body?: unknown;
   /** The access token to present. Falls back to the stored one. */
   token?: string | null;
@@ -116,8 +116,11 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
     requestHeaders.set('Authorization', `Bearer ${effectiveToken}`);
   }
 
-  let payload: string | undefined;
-  if (body !== undefined) {
+  let payload: string | FormData | undefined;
+  if (body instanceof FormData) {
+    // The browser adds the multipart boundary along with the content type.
+    payload = body;
+  } else if (body !== undefined) {
     requestHeaders.set('Content-Type', 'application/json');
     payload = JSON.stringify(body);
   }

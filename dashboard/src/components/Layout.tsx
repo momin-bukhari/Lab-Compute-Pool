@@ -47,8 +47,10 @@ export function Layout() {
         </div>
 
         <div className="col-span-2 row-start-2 flex flex-wrap gap-0.5 px-2 pb-2 md:flex-1 md:flex-col md:p-2">
-          <RailLink to="/jobs" end={isSubmitPage}>My jobs</RailLink>
+          {user?.role === 'ADMIN' && <RailLink to="/admin">Administration</RailLink>}
+          <RailLink to="/jobs" end={isSubmitPage}>{user?.role === 'ADMIN' ? 'All jobs' : 'My jobs'}</RailLink>
           <RailLink to="/jobs/new">Submit job</RailLink>
+          <RailLink to="/requests">My requests</RailLink>
         </div>
 
         <div className="col-start-2 row-start-1 shrink-0 px-4 md:border-t md:border-hairline md:p-3">
@@ -77,7 +79,7 @@ export function Layout() {
             <Readout label="Idle" value={workerData?.items.filter((worker) => worker.is_idle).length} />
           </div>
           <span className="hidden text-right text-xs text-ink-faint lg:block">
-            SE-315 · shared batch compute for teaching labs
+            {user?.role === 'ADMIN' ? 'Administrator' : 'User'}
           </span>
         </header>
 

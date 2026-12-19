@@ -11,7 +11,7 @@ import type { CatalogImage, CatalogResponse, CatalogWorker } from './types';
  * window regains focus.
  */
 
-async function listCatalog<T>(path: string): Promise<CatalogResponse<T>> {
+export async function listCatalog<T>(path: string): Promise<CatalogResponse<T>> {
   const items: T[] = [];
   let total: number;
 

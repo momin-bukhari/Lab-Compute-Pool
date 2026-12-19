@@ -285,3 +285,33 @@ it('never prefills another student’s configuration', () => {
   expect(container.querySelector('textarea')?.value).toBe(DEFAULT_SCRIPT);
   expect(localStorage.getItem('labpool.job-draft.student-b')).toBeNull();
 });
+
+it('checks ZIP and entry command, then submits the selected file with separate arguments', async () => {
+  const upload = Array.from(container.querySelectorAll('button')).find(button => button.textContent === 'Upload ZIP')!;
+  act(() => upload.click());
+  const fileInput = container.querySelector<HTMLInputElement>('#archive')!;
+  const button = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  function selectFile(file: File) {
+    Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
+    act(() => fileInput.dispatchEvent(new Event('change', { bubbles: true })));
+  }
+
+  editField('[aria-label="Entry command"]', 'sh main.sh');
+  expect(button.disabled).toBe(true);
+  selectFile(new File(['data'], 'input.txt'));
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain('.zip');
+  expect(button.disabled).toBe(true);
+  const file = new File(['data'], 'input.zip');
+  selectFile(file);
+  editField('[aria-label="Entry command"]', 'sh -c echo');
+  expect(button.disabled).toBe(true);
+  editField('[aria-label="Entry command"]', '["sh","my script.sh"]');
+  expect(button.disabled).toBe(false);
+
+  submit.mockResolvedValueOnce({ job_id: 'zip-job' });
+  await act(async () => button.click());
+  expect(submit).toHaveBeenCalledExactlyOnceWith({
+    image: 'alpine:3', command: ['sh', 'my script.sh'], archive: file, cpu: 1, memory_mb: 512, timeout_s: 300,
+  });
+  expect(localStorage.getItem('labpool.job-draft.student-a')).toBeNull();
+});

@@ -88,8 +88,6 @@ const DEFAULTS = {
    * with any pepper containing `change_me`.
    */
   pepper: 'local_development_worker_pepper_replace_in_production',
-  /** Matches the canned job in worker/cmd/mockapi/main.go. */
-  imageName: 'alpine:3',
 } as const;
 
 /** Argon2id parameters matching PasswordService. */
@@ -203,24 +201,24 @@ async function main(): Promise<void> {
   // -------------------------------------------------------------------------
   // Images
   // -------------------------------------------------------------------------
-  // `upsert` on the unique name keeps this idempotent. A blocked image stays
-  // blocked: the seed does not un-block anything an operator disabled.
-  const existingImage = await prisma.image.findUnique({ where: { name: DEFAULTS.imageName } });
-  if (existingImage) {
-    console.log(`  image ${DEFAULTS.imageName} already present (${existingImage.status})`);
-  } else {
-    await prisma.image.create({
-      data: {
-        name: DEFAULTS.imageName,
-        digest: null,
-        status: ImageStatus.ALLOWLISTED,
-        addedBy: admin.id,
-      },
+  // Preserve operator blocks and existing pins when upgrading a seeded database.
+  const demoImages = [
+    { name: 'alpine:3', digest: 'sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e' },
+    { name: 'python:3.12-alpine', digest: 'sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc' },
+  ];
+  for (const image of demoImages) {
+    await prisma.image.upsert({
+      where: { name: image.name },
+      create: { ...image, status: ImageStatus.ALLOWLISTED, addedBy: admin.id },
+      update: {},
     });
-    console.log(`  created image ${DEFAULTS.imageName} as ALLOWLISTED`);
+    await prisma.image.updateMany({
+      where: { name: image.name, digest: null, status: ImageStatus.ALLOWLISTED },
+      data: { digest: image.digest },
+    });
   }
 
-  // A second image so tests and demos can distinguish "approved" from "blocked".
+  // A blocked image so tests and demos can distinguish "approved" from "blocked".
   const blockedName = 'busybox:1.36';
   const existingBlocked = await prisma.image.findUnique({ where: { name: blockedName } });
   if (!existingBlocked) {

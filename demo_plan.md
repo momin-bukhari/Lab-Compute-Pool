@@ -14,9 +14,9 @@ Pick any **Open** row whose dependencies are Done. Replace the role with your na
 | [M02](#m02) | Production seed and bootstrap image | Codex | — | In progress | API build, 68 unit tests and 113 integration tests passed. Host PostgreSQL 16 passed migration status and repeat-seed checks, including credential-free output. Backend owner to verify the build-stage image and container commands on a Docker-enabled host because the local Docker socket denied access. |
 | [M03](#m03) | Presentation PC and local fallback | Worker | — | Open | — |
 | [M04](#m04) | Free projects, stable origins and access | Deployment | — | Open | — |
-| [M05](#m05) | Migrated and seeded demo database | Codex | M02, M04 | Done | Five migrations applied and Prisma status is current. After the owner confirmed the Data API was disabled, the host Prisma and seed commands verified the enabled admin and student, allowlisted `alpine:3`, and approved `demo-pc` (`ed36d659-6662-4f42-b09e-b20415ed271a`, 4 cores, 16,384 MiB). Handoff credentials are in the private `api/.env.demo-seed` file. |
+| [M05](#m05) | Migrated and seeded demo database | Codex | M02, M04 | Done | All seven migrations applied, including the request and archive tables on 2026-12-19. After the owner confirmed the Data API was disabled, the host Prisma and seed commands verified the enabled admin and student, allowlisted `alpine:3` and `python:3.12-alpine` with pinned digests, and approved `demo-pc` (`ed36d659-6662-4f42-b09e-b20415ed271a`, 4 cores, 16,384 MiB). Handoff credentials are in the private `api/.env.demo-seed` file. |
 | [M06](#m06) | Render API with working database and auth | Codex | [M05](#m05) | Done | `https://lab-compute-pool.onrender.com` passed liveness and database readiness. Student login, `/auth/me` and `/catalog/images` returned 200, and the catalog included `alpine:3`. The Render deployment revision is pending confirmation from the service dashboard. |
-| [M07](#m07) | Public student submission from Vercel | Frontend | M01, M06 | In progress | Direct `/login` returns 200 and the deployed bundle points to Render. Render accepts `https://lab-compute-pool.vercel.app/login` in a CORS preflight but rejects the browser origin `https://lab-compute-pool.vercel.app`. Set `CORS_ORIGIN` to the browser origin and redeploy Render before verifying student submission. |
+| [M07](#m07) | Public student submission from Vercel | Frontend | M01, M06 | In progress | On 2026-12-19 Render returned 204 for the Vercel origin on the POST /jobs preflight and reported its database up. Verify browser submission on the release revision. |
 | [M08](#m08) | Public worker connectivity on the PC | Worker | M03, M06 | Open | — |
 | [M09](#m09) | Public Docker job and live logs | Integration | M07, M08 | Open | — |
 | [M10](#m10) | Public worker-loss recovery | Integration | [M09](#m09) | Open | — |
@@ -82,7 +82,8 @@ Pick any **Open** row whose dependencies are Done. Replace the role with your na
 From the repository root, with Docker Engine and the Compose plugin available, run:
 
 ```bash
-docker pull alpine:3
+docker pull alpine:3@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+docker pull python:3.12-alpine@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc
 docker compose -f deploy/compose.local.yml --profile live up --build -d
 docker compose -f deploy/compose.local.yml --profile live ps -a
 curl -fsS http://localhost:8080/api/health/ready
@@ -189,9 +190,12 @@ curl -isS -X OPTIONS "$RENDER_ORIGIN/jobs" \
 On the dedicated Linux demo PC, save the three worker settings from M05 to an owner-readable `worker/.env.demo` file. From the project root, run:
 
 ```bash
-docker pull alpine:3
+docker pull alpine:3@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+docker pull python:3.12-alpine@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc
 docker build -t labpool-demo-worker ./worker
 docker create --name labpool-demo-agent --restart=no \
+  --env WORKER_WORKSPACE_DIR=/tmp/labpool-worker-workspaces \
+  --volume /tmp/labpool-worker-workspaces:/tmp/labpool-worker-workspaces \
   --env-file worker/.env.demo \
   --volume /var/run/docker.sock:/var/run/docker.sock \
   labpool-demo-worker
@@ -286,16 +290,32 @@ echo "attempt finished"
 
 Once the job shows `RUNNING` and the first line appears, use the **interrupt** command in the table. The agent's SIGTERM handler drains an active job, so the abrupt interruption matters. Keep the agent down until the same job shows attempt 1 as **Lost** and the job as **Retrying** (API status `QUEUED`). Expect roughly 15–20 seconds from the last accepted lease heartbeat, plus dashboard refresh time. Restart the agent. Require attempt 2 on the same job ID to reach `SUCCEEDED` with exit code `0`. Show both attempts and the stored logs. An interrupted agent can leave its sibling job container running until the short script exits. [Shutdown handling](./worker/cmd/worker/main.go) · [Lease recovery](./api/src/workers/lease-reaper.service.ts)
 
+**Run C — ZIP submission.** Create a ZIP containing `main.py` and `message.txt` at its root. Put a short message in the text file and use the script below. Select `python:3.12-alpine`, upload the ZIP and set the entry command to `["python", "-u", "main.py"]`. Verify the message appears before completion, then refresh and check the stored logs. Repeat with a plain text file renamed to `invalid.zip` and verify rejection before a job is queued.
+
+```python
+from pathlib import Path
+from time import sleep
+
+print(Path("message.txt").read_text())
+sleep(5)
+print("done")
+```
+
+The API container writes to `/var/lib/labpool/archives`. Verify a private writable mount there or configure `ARCHIVE_STORAGE_DIR` on the release host. Check that the same ZIP survives a worker retry. Local Compose uses the `archive-data` volume. A container filesystem alone loses files on replacement.
+
 ### Release record
 
 | Evidence | Value |
 |---|---|
 | Release commit, rehearsal date, presenter and PC | Pending |
-| Public Vercel URL and Render readiness URL | Pending |
+| Public Vercel URL and Render readiness URL | https://lab-compute-pool.vercel.app and https://lab-compute-pool.onrender.com/health/ready |
 | Public A job ID, live first line, UID and exit code | Pending |
 | Public B job ID, observed requeue interval and both attempt outcomes | Pending |
 | Local A and B job IDs on the release revision | Pending |
-| Evaluator login handoff location (reference only) | Pending |
+| Public and local run C job IDs and invalid ZIP rejection | Pending |
+| Live API checks on 2026-12-19 | Both demo roles confirmed. Admin requests and machine inventory returned 200 for the admin and 403 for the student. Both catalog images returned digests. No recent worker heartbeat. |
+| Desktop and mobile checks | Chrome at 375 and 1280 pixels with a mock API. Checked request forms, admin inventory, student redirect and ZIP mode. |
+| Evaluator login handoff location (reference only) | Private `api/.env.demo-seed` on the deployment host. Presenter receipt pending. |
 
 ### Failure diagnosis
 

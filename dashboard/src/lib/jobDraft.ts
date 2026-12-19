@@ -6,6 +6,8 @@ import {
 export interface JobFormValues {
   image: string | null;
   script: string;
+  // A ZIP draft stores only the command. The user reselects the file on reload.
+  entryCommand?: string | undefined;
   cpu: string;
   memoryMb: string;
   timeoutS: string;
@@ -35,6 +37,7 @@ function restoreResource(value: unknown, min: number, max: number, step: number,
 export function restoreJobFormValues(saved: StoredDraft): JobFormValues {
   return {
     image: typeof saved.image === 'string' && saved.image.trim() ? saved.image : null,
+    entryCommand: typeof saved.entryCommand === 'string' ? saved.entryCommand : undefined,
     script: typeof saved.script === 'string' ? saved.script : DEFAULT_JOB_FORM.script,
     cpu: restoreResource(saved.cpu, MIN_CPU, MAX_CPU, CPU_STEP, DEFAULT_JOB_FORM.cpu),
     memoryMb: restoreResource(saved.memoryMb, MIN_MEMORY_MB, MAX_MEMORY_MB, 1, DEFAULT_JOB_FORM.memoryMb),
@@ -53,9 +56,9 @@ export function readJobDraft(userId: string): JobFormValues | null {
   }
 }
 
-export function saveJobDraft(userId: string, { image, script, cpu, memoryMb, timeoutS }: JobFormValues) {
+export function saveJobDraft(userId: string, { image, script, entryCommand, cpu, memoryMb, timeoutS }: JobFormValues) {
   try {
-    window.localStorage.setItem(draftKey(userId), JSON.stringify({ version: 1, image, script, cpu, memoryMb, timeoutS }));
+    window.localStorage.setItem(draftKey(userId), JSON.stringify({ version: 1, image, script, entryCommand, cpu, memoryMb, timeoutS }));
   } catch {
     // The current form still works when browser storage is disabled or full.
   }

@@ -11,8 +11,7 @@
 // the Reporter and enforces the job's timeout_s via context cancellation,
 // killing the container (docker kill) and reporting timed_out=true, which is
 // terminal (I-DR3 — no retry on timeout). It owns container naming and never
-// contacts the API directly. M0 builds the flag set above; tmpfs /out and the
-// read-only /work archive mount arrive with M2 (plan §3.6).
+// contacts the API directly. Archive jobs run in a read-only /workspace mount.
 // See worker/README.md for the claim-to-complete flow.
 package runner
 
@@ -37,7 +36,7 @@ import (
 // constructed once in main from DOCKER_BIN and holds no per-job state; each
 // job runs in its own Process.
 type Runner struct {
-	dockerBin   string
+	dockerBin    string
 	workspaceDir string
 }
 
@@ -157,7 +156,7 @@ type Process struct {
 	cancel      context.CancelFunc
 	watcherDone chan struct{}
 	timedOut    bool
-	cleanupDir string
+	cleanupDir  string
 }
 
 // Wait blocks until the container exits, flushes any final partial output
@@ -199,11 +198,10 @@ func extractArchive(archivePath, workspaceDir string) (string, error) {
 	}()
 	var expanded int64
 	for _, f := range r.File {
-		name := strings.ReplaceAll(f.Name, "\\", "/")
-		clean := filepath.Clean(name)
-		if name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, "\\") ||
-			(len(name) >= 2 && name[1] == ':') || clean == ".." ||
-			strings.HasPrefix(clean, ".."+string(filepath.Separator)) || f.Mode()&os.ModeSymlink != 0 {
+		name := f.Name
+		if !filepath.IsLocal(name) || strings.Contains(name, "\\") ||
+			(len(name) >= 2 && name[1] == ':') || strings.Contains("/"+name+"/", "/../") ||
+			f.Mode()&os.ModeSymlink != 0 {
 			return "", fmt.Errorf("unsafe archive path")
 		}
 		if f.UncompressedSize64 > 20<<20 {
@@ -213,7 +211,7 @@ func extractArchive(archivePath, workspaceDir string) (string, error) {
 		if expanded > 50<<20 {
 			return "", fmt.Errorf("archive expanded size too large")
 		}
-		dst := filepath.Join(dir, clean)
+		dst := filepath.Join(dir, name)
 		if f.FileInfo().IsDir() {
 			if err := os.MkdirAll(dst, 0700); err != nil {
 				return "", err

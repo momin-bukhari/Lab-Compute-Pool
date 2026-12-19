@@ -1,8 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
 import { ConfigService } from '@nestjs/config';
-import { JobArchive } from '@prisma/client';
-import { rm } from 'node:fs/promises';
+import { Prisma } from '@prisma/client';
+import { opendir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PrismaService } from '../database/prisma.service';
 import { archiveStorageDirectory } from './archive-storage';
@@ -26,29 +26,55 @@ export class ArchiveCleanupService {
     try {
       const now = new Date();
       const staleUploadCutoff = new Date(now.getTime() - UPLOAD_EXPIRY_MS);
-      const candidates = await this.prisma.jobArchive.findMany({
-        where: {
-          OR: [
-            { status: 'UPLOADING', createdAt: { lte: staleUploadCutoff } },
-            { jobId: null, expiresAt: { lte: now } },
-            { expiresAt: { lte: now }, job: { status: { in: ['SUCCEEDED', 'FAILED', 'CANCELLED'] } } },
-          ],
-        },
-      });
-
+      const expired: Prisma.JobArchiveWhereInput = {
+        OR: [
+          { status: 'UPLOADING', createdAt: { lte: staleUploadCutoff } },
+          { jobId: null, expiresAt: { lte: now } },
+          { expiresAt: { lte: now }, job: { status: { in: ['SUCCEEDED', 'FAILED', 'CANCELLED'] } } },
+        ],
+      };
+      const candidates = await this.prisma.jobArchive.findMany({ where: expired });
       const directory = archiveStorageDirectory(this.config);
       for (const archive of candidates) {
-        await removeFile(directory, archive);
-        const result = await this.prisma.jobArchive.deleteMany({ where: { id: archive.id } });
-        removed += result.count;
+        // A submission may have attached the archive since the scan.
+        const result = await this.prisma.jobArchive.deleteMany({
+          where: { id: archive.id, ...expired },
+        });
+        if (result.count) {
+          await rm(join(directory, archive.storageKey), { force: true });
+          removed++;
+        }
       }
+      await this.removeOrphans(join(directory, '.incoming'), staleUploadCutoff, true);
+      await this.removeOrphans(directory, staleUploadCutoff, false);
     } finally {
       this.running = false;
       this.logger.log(`Archive cleanup removed ${removed} archive${removed === 1 ? '' : 's'}`);
     }
   }
-}
 
-async function removeFile(directory: string, archive: Pick<JobArchive, 'storageKey'>): Promise<void> {
-  await rm(join(directory, archive.storageKey), { force: true });
+  // A crash can leave bytes behind before the READY row is committed.
+  private async removeOrphans(directory: string, cutoff: Date, incoming: boolean) {
+    const entries = await opendir(directory).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (!entries) return;
+    for await (const entry of entries) {
+      if (!entry.isFile()) continue;
+      if (incoming ? !entry.name.endsWith('.upload') : !/^[a-f0-9-]{36}$/.test(entry.name)) continue;
+      const path = join(directory, entry.name);
+      const info = await stat(path).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      if (!info || info.mtime > cutoff) continue;
+      if (!incoming) {
+        const tracked = await this.prisma.jobArchive.findFirst({
+          where: { storageKey: entry.name },
+          select: { id: true },
+        });
+        if (tracked) continue;
+      }
+      await rm(path, { force: true });
+    }
+  }
 }

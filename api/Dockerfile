@@ -70,6 +70,8 @@ COPY --from=build /app/node_modules/@prisma/client ./node_modules/@prisma/client
 
 COPY --from=build /app/dist ./dist
 
+ENV ARCHIVE_STORAGE_DIR=/var/lib/labpool/archives
+RUN mkdir -p "$ARCHIVE_STORAGE_DIR" && chown labpool:labpool "$ARCHIVE_STORAGE_DIR" && chmod 700 "$ARCHIVE_STORAGE_DIR"
 USER labpool
 
 EXPOSE 3000

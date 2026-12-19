@@ -1,15 +1,10 @@
 import { useEffect, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router';
+import { Navigate, useLocation } from 'react-router';
 import { ApiError } from '../api/client';
 import { useAuth } from '../state/auth';
 
 /**
  * The sign-in page.
- *
- * A centered sign-in form with the product name and account guidance. The
- * page states plainly which accounts are issued and who the lab machines
- * belong to, because a student signing in for the first time has no idea
- * whether the pool is theirs to use.
  *
  * The failure message is the same whether the email was unknown or the
  * password was wrong. The API enforces that too, and repeating it here would
@@ -20,8 +15,7 @@ import { useAuth } from '../state/auth';
 const RATE_LIMIT_WINDOW_S = 60;
 
 export function LoginPage() {
-  const { signIn } = useAuth();
-  const navigate = useNavigate();
+  const { signIn, user } = useAuth();
   const location = useLocation();
 
   const [email, setEmail] = useState('');
@@ -43,6 +37,11 @@ export function LoginPage() {
     return () => window.clearTimeout(timer);
   }, [retryIn]);
 
+  if (user) {
+    const destination = (location.state as { from?: string } | null)?.from ?? '/jobs';
+    return <Navigate to={user.role === 'ADMIN' ? '/admin' : destination} replace />;
+  }
+
   const handleSubmit = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault();
     if (submitting || retryIn !== null) {
@@ -54,8 +53,6 @@ export function LoginPage() {
 
     try {
       await signIn(email, password);
-      const destination = (location.state as { from?: string } | null)?.from ?? '/jobs';
-      navigate(destination, { replace: true });
     } catch (caught) {
       if (caught instanceof ApiError && caught.code === 'RATE_LIMITED') {
         setRetryIn(RATE_LIMIT_WINDOW_S);
@@ -131,20 +128,7 @@ export function LoginPage() {
           >
             {submitting ? 'Signing in…' : 'Sign in'}
           </button>
-
-          <button
-            type="button"
-            disabled
-            title="Not enabled in this deployment"
-            className="self-center text-xs text-ink-faint underline decoration-hairline-strong"
-          >
-            Sign in with department SSO
-          </button>
         </form>
-
-        <p className="mt-6 border-t border-hairline pt-4 text-center text-xs text-ink-faint">
-          Accounts are issued by the department. Lab machines are not individually accessible.
-        </p>
       </div>
     </main>
   );

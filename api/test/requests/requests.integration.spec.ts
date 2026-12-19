@@ -83,8 +83,11 @@ describeWithDatabase('requests, enrollment and audited decisions (requires Postg
     const claimPending = await request(app.getHttpServer()).post(`/workers/${worker.id}/claim`).set('Authorization', `Bearer ${enroll.body.worker_token}`);
     expect(heartbeat.status).toBe(200);
     expect(claimPending.status).toBe(403);
-    const approved = await request(app.getHttpServer()).post(`/workers/${worker.id}/approve`).set('Authorization', `Bearer ${admin}`);
-    expect(approved.status).toBe(204);
+    const approved = await request(app.getHttpServer())
+      .post(`/admin/requests/machines/${machine.body.request.id}/decision`)
+      .set('Authorization', `Bearer ${admin}`)
+      .send({ decision: 'APPROVED' });
+    expect(approved.status).toBe(200);
     const imageId = await createImage(prisma);
     const ownerId = await createUser(prisma, { email: 'job-owner@requests.local' });
     await createQueuedJob(prisma, { userId: ownerId, imageId });
@@ -92,6 +95,26 @@ describeWithDatabase('requests, enrollment and audited decisions (requires Postg
     expect(claimApproved.status).toBe(200);
     const reused = await request(app.getHttpServer()).post('/workers/enroll').send({ enrollment_code: code, hostname: 'lab-enrollment-1' });
     expect(reused.status).toBe(404);
+  });
+
+  it('requires enrollment for approval and disables a rejected worker', async () => {
+    const student = await login('rejected@requests.local');
+    const admin = await login('reviewer@requests.local', 'ADMIN');
+    const hostname = 'rejected-pc';
+    const server = app.getHttpServer();
+    const machine = await request(server).post('/requests/machines')
+      .set('Authorization', `Bearer ${student}`).send({ hostname }).expect(201);
+    const decide = (decision: string) => request(server)
+      .post(`/admin/requests/machines/${machine.body.request.id}/decision`)
+      .set('Authorization', `Bearer ${admin}`).send({ decision });
+    await decide('APPROVED').expect(409);
+    const enrolled = await request(server).post('/workers/enroll')
+      .send({ hostname, enrollment_code: machine.body.enrollment_code, cpu_total: 2, mem_total: 4096 })
+      .expect(200);
+    await decide('REJECTED').expect(200);
+    await decide('APPROVED').expect(409);
+    await request(server).post(`/workers/${enrolled.body.worker_id}/claim`)
+      .set('Authorization', `Bearer ${enrolled.body.worker_token}`).expect(403);
   });
 
   it('rejects an expired enrollment code', async () => {

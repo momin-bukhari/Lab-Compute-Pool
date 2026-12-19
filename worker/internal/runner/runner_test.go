@@ -82,42 +82,79 @@ func TestArchiveArgsKeepNetworkDisabledAndMountWorkspaceReadOnly(t *testing.T) {
 	}
 }
 
-func TestExtractArchiveAndRejectTraversal(t *testing.T) {
-	makeZip := func(name string) string {
-		t.Helper()
-		path := filepath.Join(t.TempDir(), "input.zip")
-		f, err := os.Create(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		z := zip.NewWriter(f)
+func makeZip(t *testing.T, files map[string]string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "input.zip")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z := zip.NewWriter(f)
+	for name, body := range files {
 		entry, err := z.Create(name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, _ = entry.Write([]byte("contents"))
-		if err := z.Close(); err != nil {
+		if _, err := entry.Write([]byte(body)); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.Close(); err != nil {
-			t.Fatal(err)
-		}
-		return path
 	}
-	dir, err := extractArchive(makeZip("src/main.py"))
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestArchiveJobRunsInPrivateWorkspaceAndCleansUp(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("WORKER_WORKSPACE_DIR", root)
+	archive := makeZip(t, map[string]string{
+		"src/main.sh":      "cat data/message.txt",
+		"data/message.txt": "hello\n",
+	})
+	docker := writeFakeDocker(t, `#!/bin/sh
+set -eu
+while [ "$1" != "--mount" ]; do shift; done
+dir=${2#type=bind,src=}
+cd "${dir%,dst=/workspace,readonly}"
+shift 5
+exec "$@"
+`)
+	spec := api.JobSpec{
+		JobID: "zip", AttemptNo: 1, Image: "alpine:3",
+		Command: []string{"sh", "src/main.sh"},
+		CPU:     1, MemoryMB: 64, TimeoutS: 10,
+		InputArchive: &api.InputArchive{}, ArchivePath: archive,
+	}
+	var output string
+	proc, err := New(docker).Start(context.Background(), spec, func(line api.LogLine) {
+		if line.Stream == "stdout" {
+			output += line.Text
+		}
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(dir)
-	contents, err := os.ReadFile(filepath.Join(dir, "src", "main.py"))
-	if err != nil {
-		t.Fatal(err)
+	if code, timedOut := proc.Wait(); code != 0 || timedOut || output != "hello" {
+		t.Fatalf("exit=%d timeout=%v output=%q", code, timedOut, output)
 	}
-	if string(contents) != "contents" {
-		t.Fatalf("extracted contents = %q", contents)
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Fatalf("workspace cleanup: entries=%v err=%v", entries, err)
 	}
-	if _, err := extractArchive(makeZip("../escape")); err == nil {
-		t.Fatal("expected traversal path rejection")
+}
+
+func TestExtractArchiveRejectsUnsafePaths(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"../escape", "dir/../file", "dir\\file", "/file", "C:/file"} {
+		if _, err := extractArchive(makeZip(t, map[string]string{name: "contents"}), root); err == nil {
+			t.Errorf("expected rejection for %q", name)
+		}
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Fatalf("workspace cleanup: entries=%v err=%v", entries, err)
 	}
 }
 

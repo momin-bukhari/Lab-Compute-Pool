@@ -61,6 +61,7 @@ export async function getJob(jobId: string): Promise<JobDetailResponse> {
 
 /** The body of a job submission. */
 export interface SubmitJobInput {
+  archive?: File;
   image: string;
   command: string[];
   cpu: number;
@@ -71,7 +72,18 @@ export interface SubmitJobInput {
 /** Submits a job. */
 export async function submitJob(input: SubmitJobInput, token: string | null): Promise<SubmitJobResponse> {
   if (!token || token !== getStoredToken()) throw new Error('Session changed before submission');
-  return apiFetch<SubmitJobResponse>('/jobs', { method: 'POST', body: input, token });
+  const { archive, ...body } = input;
+  if (!archive) return apiFetch<SubmitJobResponse>('/jobs', { method: 'POST', body, token });
+
+  const multipart = new FormData();
+  multipart.append('archive', archive);
+  const upload = await apiFetch<{ archive_id: string }>('/jobs/archives', {
+    method: 'POST', body: multipart, token,
+  });
+  if (token !== getStoredToken()) throw new Error('Session changed during upload');
+  return apiFetch<SubmitJobResponse>('/jobs', {
+    method: 'POST', body: { ...body, archive_id: upload.archive_id }, token,
+  });
 }
 
 /**

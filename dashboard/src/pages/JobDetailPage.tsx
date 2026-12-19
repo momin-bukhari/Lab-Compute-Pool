@@ -17,7 +17,7 @@ import type { JobAttemptSummary } from '../api/types';
  * The job detail page.
  *
  * The console transcript takes two thirds of the page and the run metadata one
- * third, because the transcript is what the student came for and the metadata
+ * third, because the transcript is what the user came for and the metadata
  * is what they check afterwards. The attempts table runs the full width below
  * both, since it is the record of what happened across machines.
  *
@@ -57,7 +57,7 @@ function JobDetail({ id }: { id: string }) {
           title={notFound ? 'Job not found.' : 'Could not load this job.'}
           description={
             notFound
-              ? 'It may belong to another student, or it was deleted 30 days ago.'
+              ? 'It may belong to another user or have been deleted.'
               : undefined
           }
           action={
@@ -76,7 +76,7 @@ function JobDetail({ id }: { id: string }) {
                 to="/jobs"
                 className="ui-button ui-button-secondary"
               >
-                Back to my jobs
+                Back to jobs
               </Link>
             </div>
           }
@@ -163,7 +163,7 @@ function JobDetail({ id }: { id: string }) {
     <div className="px-4 py-6 sm:px-6">
       {/* Header ---------------------------------------------------------- */}
       <Link to="/jobs" className="inline-block text-sm text-ink-muted underline decoration-hairline-strong underline-offset-3 hover:text-ink hover:decoration-current">
-        My jobs
+        Jobs
       </Link>
       <header className="mt-3 flex flex-wrap items-end justify-between gap-x-6 gap-y-3 border-b border-hairline pb-4">
         <div className="min-w-0">
@@ -254,7 +254,14 @@ function JobDetail({ id }: { id: string }) {
             <MetaRow label="Image digest">
               <span className="font-mono text-sm text-ink">{shortDigest(detail.image_digest)}</span>
             </MetaRow>
-            <MetaRow label="Command">
+            {detail.input_archive ? (
+              <MetaRow label="Source ZIP">
+                <span title={detail.input_archive.sha256} className="font-mono text-sm text-ink">
+                  {detail.input_archive.size_bytes.toLocaleString()} bytes · {shortDigest(detail.input_archive.sha256)}
+                </span>
+              </MetaRow>
+            ) : null}
+            <MetaRow label={detail.input_archive ? 'Entry command' : 'Command'}>
               <span className="font-mono text-sm text-ink">
                 {formatCommand(detail.command)}
               </span>

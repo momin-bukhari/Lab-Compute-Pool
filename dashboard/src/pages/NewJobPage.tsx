@@ -13,18 +13,34 @@ import { clearJobDraft, DEFAULT_JOB_FORM, readJobDraft, restoreJobFormValues, sa
 import type { JobFormValues } from '../lib/jobDraft';
 import { useAuth } from '../state/auth';
 
-/**
- * The submit form.
- *
- * One column, four sections, and no cards. The order is the order of the
- * decision a student makes: which image, where the code comes from, what it
- * does, and how much of the machine it needs.
- *
- * The script travels inline as the argument of `sh -c`, which is the honest
- * shape of the current API: there is no archive relay yet, so the script is
- * bounded at 4096 characters and the form says so with a live counter rather
- * than after the fact.
- */
+const archiveErrors: Record<string, string> = {
+  ARCHIVE_INVALID_ZIP: 'Choose a valid ZIP file. Recreate the archive if it is damaged.',
+  ARCHIVE_TOO_MANY_ENTRIES: 'Reduce the ZIP to 500 entries or fewer.',
+  ARCHIVE_UNSAFE_PATH: 'Remove symbolic links, absolute paths and parent directory references from the ZIP.',
+  ARCHIVE_TOO_LARGE_EXPANDED: 'Limit each file to 20 MiB and the total extracted size to 50 MiB.',
+  PAYLOAD_TOO_LARGE: 'Choose a ZIP file of 10 MiB or less.',
+};
+
+function parseEntryCommand(text: string): string[] | null {
+  const value = text.trim();
+  if (!value) return null;
+  try {
+    const args: unknown = value.startsWith('[') ? JSON.parse(value) : value.split(/\s+/);
+    if (!Array.isArray(args) || !args.length || args.length > 64) return null;
+    if (args.some(arg => typeof arg !== 'string' || !arg.trim() || arg.length > MAX_SCRIPT_LENGTH || arg.includes('\0'))) return null;
+    return args;
+  } catch {
+    return null;
+  }
+}
+
+function validateArchive(file: File | null) {
+  if (!file) return null;
+  if (!file.name.toLowerCase().endsWith('.zip') || !file.size) return 'Choose a non-empty .zip file.';
+  if (file.size > 10 * 1024 * 1024) return archiveErrors.PAYLOAD_TOO_LARGE;
+  return null;
+}
+
 export function NewJobPage() {
   const { user } = useAuth();
   const [params] = useSearchParams();
@@ -50,6 +66,12 @@ function copiedJobValues(job: JobDetailResponse): JobFormValues {
   const command = job.command ?? [];
   const [executable, option, inlineScript] = command;
   let script = '';
+  if (job.input_archive) {
+    return restoreJobFormValues({
+      entryCommand: JSON.stringify(command), image: job.image,
+      cpu: String(job.cpu), memoryMb: String(job.memory_mb), timeoutS: String(job.timeout_s),
+    });
+  }
   if ((executable === 'sh' || executable === '/bin/sh') && option === '-c' && command.length === 3) {
     script = inlineScript ?? '';
   } else if (executable) {
@@ -74,6 +96,7 @@ function NewJobForm({ userId, copyFrom, copyFailed }: {
   const copy = useMemo(() => copyFrom ? copiedJobValues(copyFrom) : null, [copyFrom]);
   const [restoredDraft] = useState(() => readJobDraft(userId));
   const [draft, setDraft] = useState(restoredDraft ?? copy);
+  const [archive, setArchive] = useState<File | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<ResourceErrors>({});
   const copyConflict = copy && restoredDraft;
@@ -102,6 +125,7 @@ function NewJobForm({ userId, copyFrom, copyFailed }: {
   const discardDraft = () => {
     clearJobDraft(userId);
     setDraft(null);
+    setArchive(null);
     setFormError(null);
     setFieldErrors({});
   };
@@ -109,11 +133,16 @@ function NewJobForm({ userId, copyFrom, copyFailed }: {
   const scriptLength = script.length;
   const scriptTooLong = scriptLength > MAX_SCRIPT_LENGTH;
 
-  const canSubmit = imageApproved && script.trim().length > 0 && !scriptTooLong && !submit.isPending && !copyConflict;
+  const isArchive = values.entryCommand !== undefined;
+  const fileError = validateArchive(archive);
+  const command = isArchive ? parseEntryCommand(values.entryCommand ?? '') : ['sh', '-c', script];
+  const inlineCommand = isArchive && command?.[0] === 'sh' && command[1] === '-c';
+  const sourceReady = isArchive ? archive && !fileError && !inlineCommand : script.trim() && !scriptTooLong;
+  const canSubmit = imageApproved && sourceReady && command && !submit.isPending && !copyConflict;
 
   const handleSubmit = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault();
-    if (!canSubmit) {
+    if (!canSubmit || !command) {
       return;
     }
 
@@ -122,7 +151,8 @@ function NewJobForm({ userId, copyFrom, copyFailed }: {
     const form = event.currentTarget;
     const submission = {
       image,
-      command: ['sh', '-c', script],
+      command,
+      ...(isArchive && archive ? { archive } : {}),
       cpu: Number(cpu),
       memory_mb: Number(memoryMb),
       timeout_s: Number(timeoutS),
@@ -134,7 +164,8 @@ function NewJobForm({ userId, copyFrom, copyFailed }: {
       const currentDraft = readJobDraft(userId);
       if (currentDraft &&
           currentDraft.image === submission.image &&
-          currentDraft.script === submission.command[2] &&
+          currentDraft.script === script &&
+          currentDraft.entryCommand === values.entryCommand &&
           Number(currentDraft.cpu) === submission.cpu &&
           Number(currentDraft.memoryMb) === submission.memory_mb &&
           Number(currentDraft.timeoutS) === submission.timeout_s) {
@@ -150,7 +181,9 @@ function NewJobForm({ userId, copyFrom, copyFailed }: {
           memory_mb: caught.detailFor('memory_mb'),
           timeout_s: caught.detailFor('timeout_s'),
         });
-        setFormError(caught.message);
+        setFormError(isArchive
+          ? archiveErrors[caught.message] ?? archiveErrors[caught.code] ?? caught.message
+          : caught.message);
       } else {
         setFormError('Could not submit the job. Try again.');
       }
@@ -241,75 +274,121 @@ function NewJobForm({ userId, copyFrom, copyFailed }: {
 
             {/* SOURCE -------------------------------------------------------- */}
             <Section label="Source">
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 sm:flex-nowrap">
-                <SegmentedControl
-                  label="Source files"
-                  options={[
-                    { value: 'none', label: 'No source files' },
-                    { value: 'archive', label: 'Upload archive', disabled: true },
-                  ]}
-                  value="none"
-                  onChange={() => undefined}
-                />
-                <span className="text-xs text-ink-faint">
-                  Archive upload is not available in this version. The script below is the whole job.
-                </span>
-              </div>
-            </Section>
-
-            {/* COMMAND ------------------------------------------------------- */}
-            <Section label="Command">
-              <label htmlFor="job-template" className="mb-1 block text-xs font-medium text-ink-muted">
-                Job template
-              </label>
-              <select
-                id="job-template"
-                value=""
-                onChange={(event) => {
-                  const template = JOB_TEMPLATES.find((item) => item.label === event.target.value);
-                  if (template && template.script !== script &&
-                      (script.length === 0 || window.confirm('Replace the current script with this template?'))) {
-                    updateDraft({ script: template.script });
-                  }
+              <SegmentedControl
+                label="Source files"
+                options={[
+                  { value: 'inline', label: 'Inline script' },
+                  { value: 'archive', label: 'Upload ZIP' },
+                ]}
+                value={isArchive ? 'archive' : 'inline'}
+                onChange={(mode) => {
+                  if ((mode === 'archive') === isArchive) return;
+                  setArchive(null);
+                  setFormError(null);
+                  updateDraft({ entryCommand: mode === 'archive' ? '' : undefined });
                 }}
-                className="ui-field mb-3 w-full max-w-[420px]"
-              >
-                <option value="">Choose a template…</option>
-                {JOB_TEMPLATES.map(({ label }) => <option key={label}>{label}</option>)}
-              </select>
-              <label htmlFor="script" className="sr-only">
-                Script
-              </label>
-              <textarea
-                id="script"
-                name="script"
-                rows={8}
-                spellCheck={false}
-                value={script}
-                onChange={(event) => updateDraft({ script: event.target.value })}
-                aria-invalid={scriptTooLong}
-                aria-describedby={scriptTooLong ? 'script-limit' : 'script-length'}
-                className="ui-field transcript block w-full resize-y"
               />
-
-              <div className="mt-2 flex justify-end">
-                <span
-                  id="script-length"
-                  className={cx(
-                    'py-1 font-mono text-xs tabular-nums',
-                    scriptTooLong ? 'text-failure' : 'text-ink-faint',
-                  )}
-                >
-                  {scriptLength} / {MAX_SCRIPT_LENGTH}
-                  <span className="sr-only"> characters</span>
-                </span>
-              </div>
-              {scriptTooLong ? (
-                <p id="script-limit" className="mt-2 text-xs text-failure">
-                  Shorten the script to {MAX_SCRIPT_LENGTH} characters or fewer.
-                </p>
+              {isArchive ? (
+                <div className="mt-4">
+                  <label htmlFor="archive" className="mb-1 block text-xs font-medium text-ink-muted">
+                    ZIP file · up to 10 MiB
+                  </label>
+                  <input
+                    id="archive"
+                    type="file"
+                    accept=".zip,application/zip"
+                    className="ui-field w-full file:mr-3 file:cursor-pointer file:text-accent"
+                    aria-invalid={Boolean(fileError)}
+                    aria-describedby="archive-note"
+                    onChange={(event) => {
+                      setArchive(event.target.files?.[0] ?? null);
+                      setFormError(null);
+                    }}
+                  />
+                  <p id="archive-note" className="mt-2 text-xs text-ink-muted wrap-anywhere">
+                    {archive ? archive.name + ' · ' + archive.size.toLocaleString() + ' bytes' : 'Select a ZIP for this run. Drafts and copied jobs require a fresh upload.'}
+                  </p>
+                  {fileError ? <p role="alert" className="mt-2 text-xs text-failure">{fileError}</p> : null}
+                </div>
               ) : null}
             </Section>
+
+            {isArchive ? (
+              <Section label="Entry command">
+                <input
+                  aria-label="Entry command"
+                  aria-describedby="command-help"
+                  className="ui-field w-full font-mono"
+                  spellCheck={false}
+                  value={values.entryCommand}
+                  placeholder="python main.py"
+                  onChange={(event) => updateDraft({ entryCommand: event.target.value })}
+                />
+                <p id="command-help" className="mt-2 text-xs text-ink-muted">
+                  Run from the ZIP root. Separate arguments with spaces or use a JSON array for paths with spaces,
+                  such as <code>["python", "my script.py"]</code>.
+                </p>
+                {inlineCommand ? (
+                  <p role="alert" className="mt-2 text-xs text-failure">Use sh script.sh for a ZIP or switch to Inline script for sh -c.</p>
+                ) : null}
+                {values.entryCommand && !command ? (
+                  <p role="alert" className="mt-2 text-xs text-failure">Enter a command or a valid JSON array of 1–64 non-empty strings, up to 4096 characters each.</p>
+                ) : null}
+              </Section>
+            ) : (
+              <Section label="Command">
+                <label htmlFor="job-template" className="mb-1 block text-xs font-medium text-ink-muted">
+                  Job template
+                </label>
+                <select
+                  id="job-template"
+                  value=""
+                  onChange={(event) => {
+                    const template = JOB_TEMPLATES.find((item) => item.label === event.target.value);
+                    if (template && template.script !== script &&
+                        (script.length === 0 || window.confirm('Replace the current script with this template?'))) {
+                      updateDraft({ script: template.script });
+                    }
+                  }}
+                  className="ui-field mb-3 w-full max-w-[420px]"
+                >
+                  <option value="">Choose a template…</option>
+                  {JOB_TEMPLATES.map(({ label }) => <option key={label}>{label}</option>)}
+                </select>
+                <label htmlFor="script" className="sr-only">
+                  Script
+                </label>
+                <textarea
+                  id="script"
+                  name="script"
+                  rows={8}
+                  spellCheck={false}
+                  value={script}
+                  onChange={(event) => updateDraft({ script: event.target.value })}
+                  aria-invalid={scriptTooLong}
+                  aria-describedby={scriptTooLong ? 'script-limit' : 'script-length'}
+                  className="ui-field transcript block w-full resize-y"
+                />
+
+                <div className="mt-2 flex justify-end">
+                  <span
+                    id="script-length"
+                    className={cx(
+                      'py-1 font-mono text-xs tabular-nums',
+                      scriptTooLong ? 'text-failure' : 'text-ink-faint',
+                    )}
+                  >
+                    {scriptLength} / {MAX_SCRIPT_LENGTH}
+                    <span className="sr-only"> characters</span>
+                  </span>
+                </div>
+                {scriptTooLong ? (
+                  <p id="script-limit" className="mt-2 text-xs text-failure">
+                    Shorten the script to {MAX_SCRIPT_LENGTH} characters or fewer.
+                  </p>
+                ) : null}
+              </Section>
+            )}
 
             {/* RESOURCES ----------------------------------------------------- */}
             <Section label="Resources">
@@ -336,7 +415,7 @@ function NewJobForm({ userId, copyFrom, copyFailed }: {
                 disabled={!canSubmit}
                 className="ui-button ui-button-primary max-sm:w-full"
               >
-                {submit.isPending ? 'Submitting…' : 'Submit job'}
+                {submit.isPending ? (isArchive ? 'Uploading and submitting…' : 'Submitting…') : 'Submit job'}
               </button>
               {draft ? (
                 <button type="button" onClick={discardDraft} className="ui-button ui-button-secondary max-sm:w-full">

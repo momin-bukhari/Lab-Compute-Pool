@@ -156,7 +156,7 @@ export function JobsPage() {
   return (
     <div className="px-4 py-6 sm:px-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold tracking-tight text-ink">My jobs</h1>
+        <h1 className="text-2xl font-semibold tracking-tight text-ink">Jobs</h1>
         <Link to="/jobs/new" className="ui-button ui-button-primary">
           Submit job
         </Link>
@@ -172,12 +172,12 @@ export function JobsPage() {
         />
         <div className="w-full sm:w-auto">
           <label htmlFor="job-search" className="sr-only">
-            Search job id
+            Search job ID
           </label>
           <input
             id="job-search"
             type="search"
-            placeholder="Search job id"
+            placeholder="Search job ID"
             value={search}
             onChange={(event) => {
               const next = event.target.value;
@@ -220,7 +220,7 @@ export function JobsPage() {
               total === 0 && view.filter === 'all' && !view.search ? (
                 <EmptyState
                   title="No jobs yet."
-                  description="Submit a job to start using idle lab machines."
+                  description="Submit a job to start using idle machines."
                 />
               ) : (
                 <EmptyState title="No jobs match this filter." />

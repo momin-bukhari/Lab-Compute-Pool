@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { RequestStatus } from '@prisma/client';
+import { StateConflictException } from '../common/exceptions/domain.exceptions';
 import { PrismaService } from '../database/prisma.service';
 
 @Injectable()
@@ -109,6 +110,24 @@ export class RequestsRepository {
       const row = await tx.machineAssociationRequest.findUnique({ where: { id: input.id } });
       if (!row) return false;
       if (row.status !== 'PENDING') return false;
+      if (!row.workerId && input.decision === 'APPROVED') {
+        throw new StateConflictException('Enroll the machine before approving it');
+      }
+      if (row.workerId) {
+        const approved = input.decision === 'APPROVED';
+        const result = await tx.worker.updateMany({
+          where: {
+            id: row.workerId,
+            approvalStatus: { in: ['PENDING', approved ? 'APPROVED' : 'REVOKED'] },
+          },
+          data: approved
+            ? { approvalStatus: 'APPROVED' }
+            : { approvalStatus: 'REVOKED', runtimeStatus: 'OFFLINE', isIdle: false, revokedAt: new Date() },
+        });
+        if (!result.count) {
+          throw new StateConflictException('The worker status conflicts with this decision');
+        }
+      }
       await tx.machineAssociationRequest.update({
         where: { id: input.id },
         data: {
