@@ -38,6 +38,8 @@ export class RequestsController {
 
   @Post('requests/machines')
   @HttpCode(HttpStatus.CREATED)
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.ADMIN)
   createMachine(
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: CreateMachineAssociationRequestDto,

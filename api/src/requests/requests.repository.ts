@@ -187,7 +187,13 @@ export class RequestsRepository {
         return null;
       }
       const used = await tx.machineAssociationRequest.updateMany({
-        where: { id: request.id, enrollmentUsedAt: null, enrollmentExpiresAt: { gt: new Date() } },
+        where: {
+          id: request.id,
+          enrollmentUsedAt: null,
+          enrollmentExpiresAt: { gt: new Date() },
+          // Codes from legacy student requests cannot enroll new workers.
+          requester: { role: 'ADMIN' },
+        },
         data: { enrollmentUsedAt: new Date() },
       });
       if (used.count !== 1) return null;

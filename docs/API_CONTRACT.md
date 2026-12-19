@@ -691,10 +691,12 @@ All routes require a session with the `ADMIN` role.
 ### Student requests and machine enrollment
 
 All `/requests/*` routes require an authenticated user. Students may create image
-and machine association requests and read their own decision outcomes. An image
-request body is `{ "image": "python:3.12" }`; a machine request body is
-`{ "hostname": "lab-pc-07" }`. `POST /requests/machines` returns the request,
-an enrollment code shown only in this response, and its expiry (30 minutes).
+requests and read their own request history. An image request body is
+`{ "image": "python:3.12" }`. Only admins can create machine enrollment requests.
+`POST /requests/machines` takes `{ "hostname": "lab-pc-07" }` and returns the
+request, a one-time enrollment code shown only in this response, and its
+expiry (30 minutes). The machine can redeem the code while the issuer is an admin.
+Unused codes from legacy student requests cannot enroll a worker.
 Only a SHA-256 hash of the code is stored. The code is bound to the requested
 hostname and is single use.
 

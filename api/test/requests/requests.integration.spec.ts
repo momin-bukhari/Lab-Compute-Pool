@@ -27,7 +27,7 @@ describeWithDatabase('requests, enrollment and audited decisions (requires Postg
   }
 
   it('creates and lists owner-visible image and machine requests with outcomes', async () => {
-    const token = await login('student@requests.local');
+    const token = await login('owner@requests.local', 'ADMIN');
     const image = await request(app.getHttpServer()).post('/requests/images').set('Authorization', `Bearer ${token}`).send({ image: 'python:3.12' });
     const machine = await request(app.getHttpServer()).post('/requests/machines').set('Authorization', `Bearer ${token}`).send({ hostname: 'lab-requests-1' });
     expect(image.status).toBe(201);
@@ -44,7 +44,7 @@ describeWithDatabase('requests, enrollment and audited decisions (requires Postg
     const student = await login('requester@requests.local');
     const admin = await login('admin@requests.local', 'ADMIN');
     const img = await request(app.getHttpServer()).post('/requests/images').set('Authorization', `Bearer ${student}`).send({ image: 'python:3.12' });
-    const machine = await request(app.getHttpServer()).post('/requests/machines').set('Authorization', `Bearer ${student}`).send({ hostname: 'lab-requests-2' });
+    const machine = await request(app.getHttpServer()).post('/requests/machines').set('Authorization', `Bearer ${admin}`).send({ hostname: 'lab-requests-2' });
     const approve = await request(app.getHttpServer()).post(`/admin/requests/images/${img.body.id}/decision`).set('Authorization', `Bearer ${admin}`).send({ decision: 'APPROVED', decision_note: 'Reviewed' });
     const reject = await request(app.getHttpServer()).post(`/admin/requests/machines/${machine.body.request.id}/decision`).set('Authorization', `Bearer ${admin}`).send({ decision: 'REJECTED' });
     expect(approve.status).toBe(200);
@@ -60,6 +60,8 @@ describeWithDatabase('requests, enrollment and audited decisions (requires Postg
     const create = await request(app.getHttpServer()).post('/requests/images').set('Authorization', `Bearer ${student}`).send({ image: 'python:3.12' });
     const pending = await request(app.getHttpServer()).get('/admin/requests/pending').set('Authorization', `Bearer ${student}`);
     const decision = await request(app.getHttpServer()).post(`/admin/requests/images/${create.body.id}/decision`).set('Authorization', `Bearer ${student}`).send({ decision: 'APPROVED' });
+    await request(app.getHttpServer()).post('/requests/machines')
+      .set('Authorization', `Bearer ${student}`).send({ hostname: 'student-pc' }).expect(403);
     expect(pending.status).toBe(403);
     expect(decision.status).toBe(403);
     const inventory = await request(app.getHttpServer())
@@ -69,9 +71,8 @@ describeWithDatabase('requests, enrollment and audited decisions (requires Postg
   });
 
   it('enrolls once with a hashed worker token; pending heartbeat works and claim is blocked until approval', async () => {
-    const student = await login('enroller@requests.local');
     const admin = await login('approver@requests.local', 'ADMIN');
-    const machine = await request(app.getHttpServer()).post('/requests/machines').set('Authorization', `Bearer ${student}`).send({ hostname: 'lab-enrollment-1' });
+    const machine = await request(app.getHttpServer()).post('/requests/machines').set('Authorization', `Bearer ${admin}`).send({ hostname: 'lab-enrollment-1' });
     const code = machine.body.enrollment_code as string;
     const enroll = await request(app.getHttpServer()).post('/workers/enroll').send({ enrollment_code: code, hostname: 'lab-enrollment-1', cpu_total: 4, mem_total: 8192 });
     expect(enroll.status).toBe(200);
@@ -98,12 +99,11 @@ describeWithDatabase('requests, enrollment and audited decisions (requires Postg
   });
 
   it('requires enrollment for approval and disables a rejected worker', async () => {
-    const student = await login('rejected@requests.local');
     const admin = await login('reviewer@requests.local', 'ADMIN');
     const hostname = 'rejected-pc';
     const server = app.getHttpServer();
     const machine = await request(server).post('/requests/machines')
-      .set('Authorization', `Bearer ${student}`).send({ hostname }).expect(201);
+      .set('Authorization', `Bearer ${admin}`).send({ hostname }).expect(201);
     const decide = (decision: string) => request(server)
       .post(`/admin/requests/machines/${machine.body.request.id}/decision`)
       .set('Authorization', `Bearer ${admin}`).send({ decision });
@@ -117,9 +117,25 @@ describeWithDatabase('requests, enrollment and audited decisions (requires Postg
       .set('Authorization', `Bearer ${enrolled.body.worker_token}`).expect(403);
   });
 
+  it('rejects a legacy enrollment code issued to a student', async () => {
+    const admin = await login('issuer@requests.local', 'ADMIN');
+    const studentId = await createUser(prisma, { email: 'legacy@requests.local' });
+    const hostname = 'legacy-pc';
+    const server = app.getHttpServer();
+    const machine = await request(server).post('/requests/machines')
+      .set('Authorization', `Bearer ${admin}`).send({ hostname }).expect(201);
+    await prisma.machineAssociationRequest.update({
+      where: { id: machine.body.request.id },
+      data: { requesterId: studentId },
+    });
+    await request(server).post('/workers/enroll')
+      .send({ hostname, enrollment_code: machine.body.enrollment_code }).expect(404);
+    expect(await prisma.worker.count()).toBe(0);
+  });
+
   it('rejects an expired enrollment code', async () => {
-    const student = await login('expiry@requests.local');
-    const machine = await request(app.getHttpServer()).post('/requests/machines').set('Authorization', `Bearer ${student}`).send({ hostname: 'lab-expired' });
+    const admin = await login('expiry@requests.local', 'ADMIN');
+    const machine = await request(app.getHttpServer()).post('/requests/machines').set('Authorization', `Bearer ${admin}`).send({ hostname: 'lab-expired' });
     await prisma.machineAssociationRequest.update({ where: { id: machine.body.request.id }, data: { enrollmentExpiresAt: new Date(Date.now() - 1000) } });
     const result = await request(app.getHttpServer()).post('/workers/enroll').send({ enrollment_code: machine.body.enrollment_code, hostname: 'lab-expired' });
     expect(result.status).toBe(404);

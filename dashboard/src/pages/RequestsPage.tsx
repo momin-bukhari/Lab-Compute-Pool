@@ -127,7 +127,7 @@ function RequestForm({ machine = false }: { machine?: boolean }) {
         />
       </label>
       <button disabled={!value.trim() || create.isPending} className="ui-button ui-button-primary">
-        {create.isPending ? 'Submitting…' : machine ? 'Request machine association' : 'Request image'}
+        {create.isPending ? 'Submitting…' : machine ? 'Generate enrollment code' : 'Request image'}
       </button>
       {create.error && (
         <p role="alert" className="text-failure">
@@ -258,10 +258,7 @@ export function RequestsPage() {
   return (
     <div className={pageStyle}>
       <h1 className={titleStyle}>My requests</h1>
-      <div className="grid items-start gap-4 lg:grid-cols-2">
-        <RequestForm />
-        <RequestForm machine />
-      </div>
+      <RequestForm />
       <RequestList data={mine.data} error={mine.error} />
     </div>
   );
@@ -299,6 +296,10 @@ export function AdminPage() {
   return (
     <div className={pageStyle}>
       <h1 className={titleStyle}>Administration</h1>
+      <section className="min-w-0">
+        <h2 className="mb-2 text-lg font-semibold">Enroll a machine</h2>
+        <RequestForm machine />
+      </section>
       {action.error && (
         <p role="alert" className="wrap-anywhere text-failure">
           {action.error.message}
