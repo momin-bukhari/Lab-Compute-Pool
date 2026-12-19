@@ -1,0 +1,185 @@
+LAB COMPUTE POOL — IMPLEMENTATION CHECKLIST
+Submission deadline — midnight, Asia/Karachi
+
+TONIGHT'S SUBMISSION
+Assign one member to each workstream. Member labels are placeholders.
+
+Member 1 — Dashboard and user workflows
+
+[ ] Remove course codes, teaching and department copy, the disabled department
+    SSO button, and academic wording from job pages and browser metadata. Review
+    navigation, account labels, empty states, and errors for consistent product
+    language. Check the student and admin views at desktop and mobile widths.
+[ ] Add image and machine association request forms with visible request status.
+    Route admins after sign-in to a role-gated dashboard with pending image and
+    machine requests. Show hostname, worker ID, capacity, and last heartbeat in
+    the machine inventory. Show the requester and current decision on each request.
+[ ] Connect image approval, rejection and blocking, and machine approval,
+    rejection and revocation. Show the result or error and refresh the relevant
+    list. Verify a student cannot open admin pages or call admin actions.
+[ ] Enable ZIP upload in Submit Job alongside inline scripts. Show the archive
+    limit, selected file and entry command. Show upload progress or submission
+    feedback and actionable validation errors. Verify the job detail and logs
+    still work for both submission modes.
+
+Member 2 — API, database, and approvals
+
+[ ] Save image requests and machine association requests with a requester and a
+    pending status. Expose pending requests to admins and each request's outcome
+    to its requester. Reuse existing admin approval and allowlist endpoints where
+    they fit. Record actor, target, decision and timestamp for admin actions.
+[ ] Add a supported enrollment path that registers a machine as pending with
+    scoped credentials. Allow it to heartbeat while pending and admit claims
+    only after approval. Check rejection and revocation, invalid state changes,
+    duplicate decisions, and student access to admin endpoints.
+[ ] Add authenticated ZIP submission and private storage. Agree on the archive
+    ID, entry-command format, size limits, and the worker download contract with
+    Members 1 and 3 before implementation. Persist ownership, size, checksum and
+    expiry. Restrict worker download to the active attempt and keep the input
+    available across retries. Clean up incomplete and expired uploads.
+[ ] Allowlist approved, digest-pinned runtimes for the chosen demo scripts.
+    Retain Alpine for shell and add a reviewed Python image and any other runtime
+    required by the examples. Verify approved images appear in the submission
+    catalog and pending or blocked images cannot be used for new jobs.
+[ ] Confirm a dedicated demo student account and a dedicated demo admin account
+    exist on the release deployment, with the expected roles. Share the demo URL
+    and both logins with the presenter through the private credential handoff.
+    Record the handoff location in demo_plan.md.
+
+Member 3 — Worker, deployment, and rehearsal
+
+[ ] Fetch the ZIP for the active attempt, validate it, and extract it into an
+    isolated workspace. Reject unsafe paths, symlinks, excessive file counts,
+    and excessive expanded size. Run the entry command with the sources mounted
+    read-only, keep existing container limits, and clean up attempt files.
+[ ] Pre-pull each approved demo image on the presentation PC. Use a dedicated
+    demo host while the real idle gate is pending. Verify a pending worker can
+    heartbeat, approval enables claims, and revocation blocks further claims.
+[ ] Deploy the API, dashboard and worker from the same release revision. Apply
+    migrations, confirm API readiness and browser CORS from the Vercel origin,
+    and confirm a fresh worker heartbeat. Rehearse the local Compose fallback.
+[ ] With the team, verify both logins, image and machine decisions, an inline job,
+    a multi-file ZIP job, and rejection of an invalid archive. Observe live logs,
+    worker identity and completion. Stop the demo worker during a run and show
+    Lost, requeue and a successful retry. Record the revision, job IDs and demo
+    evidence in demo_plan.md. Stop the demo agents after the presentation.
+
+BEFORE SHARED LAB USE
+
+[ ] Gate claims on a fresh successful host probe, ten minutes below the agreed
+    load threshold, no interactive session, and sufficient CPU and RAM headroom.
+    Stop new claims on user activity and interrupt running jobs according to
+    classroom policy. Test login during a job, probe failure, low memory, reboot,
+    and return of the machine to classroom use.
+[ ] Enforce a local deadline based on the last accepted lease. Stop and verify
+    container removal on lease loss or revocation, reconcile labelled containers
+    at startup, and keep the slot unavailable until cleanup is verified. Test a
+    network partition with a second worker, a wedged Docker daemon, and agent
+    termination during launch.
+[ ] Support cancellation of running jobs with attempt-scoped commands and a
+    visible Cancelling state. Confirm container shutdown before final status.
+    Test duplicate requests, a disconnected worker, and races with completion,
+    timeout, and requeue.
+[ ] Enforce two active attempts per student and the conditional 25% share of
+    eligible CPU inside the claim transaction. Record sponsor-approved one-job
+    exceptions under Assignment 2 §4.2. Bound queued work and storage per student
+    or course. Show wait reasons for host capacity, quotas, or withdrawn images.
+    Test simultaneous claims and competition across users and job sizes.
+[ ] Rate-limit authenticated workers by ID and enforce an aggregate gateway
+    limit, with separate browser and login limits. Jitter polling and retries,
+    honor 429 retry timing, and prioritize lease renewal. Test 30 hosts sharing
+    one address and measure throttling, claim latency and lost leases.
+[ ] Document lab-admin provisioning. Complete auditable enrollment with scoped
+    worker credential rotation and retirement, campus identity and role mapping,
+    and operator image and audit views. Renew sessions during long jobs, enforce
+    expiry or revocation on live streams, and verify ownership for details, logs,
+    actions and downloads.
+[ ] Enforce reviewed image digests and an approved campus registry. Validate
+    pre-pulling, rootless Docker or an approved user namespace, and scratch and
+    storage quotas on dedicated hosts. Verify CPU, RAM, process, disk and egress
+    limits and confirm job containers cannot access the Docker socket or host
+    credentials.
+
+MANAGED INPUTS, RESULTS, AND REPORTS
+
+[ ] Add a versioned Python analysis template with dependencies preinstalled on a
+    digest-pinned image. Accept a bounded synthetic CSV, grouping column and
+    optional filter. Fetch inputs over HTTPS, mount them read-only at /in, and
+    record the template version, image digest, input checksum, parameters and
+    limits. Use opaque owner-scoped input IDs with size and expiry. Exercise
+    2 vCPUs, 4 GiB and one hour when a suitable host is available.
+[ ] Add a CLI or rerun-with-changes flow once the input contract stabilizes. Add
+    approved simulation, image-processing or report templates within the
+    single-host CPU scope.
+[ ] Export summary.csv and chart.png through bounded /out and /tmp storage.
+    Start with 20 MiB per job and a file-count limit. Upload selected regular
+    files over HTTPS from the worker. Validate names and manifest checksums,
+    keep storage credentials out of the job container, store bytes separately
+    and keep ownership and manifests in PostgreSQL. Authorize downloads and
+    serve safe attachment filenames. Stage by attempt, publish only the winning
+    attempt, and purge expired and orphaned objects. Test oversized output,
+    stale uploads and interrupted finalization.
+[ ] Add a persisted dashboard job summary and a downloadable JSON report for
+    completed, failed, timed-out and cancelled jobs. Include status and reason,
+    timestamps, queue wait, runtime, requested and measured resources, image
+    digest, input provenance, attempt outcomes and exit codes, log gaps or
+    truncation, and artifact manifest and expiry. Mark unavailable measurements.
+    Use the same schema for a print view if a printable report is needed.
+[ ] Show Finalizing outputs separately and renew the lease through bounded
+    finalization. Store the process result separately from upload status so
+    upload retries can resume without rerunning the job. Make submission,
+    completion and artifact finalization idempotent. Verify a lost response
+    creates one job, a retry yields one authoritative report, and an authorized
+    user can download results after refreshing. Verify the full CSV workflow
+    through the dashboard.
+
+RELIABILITY AND OPERATIONS
+
+[ ] Chunk long log lines at capture, bound memory and spool use, deduplicate by
+    attempt event ID, and show log gaps. Renew leases through the final flush and
+    retry terminal delivery within the lease. Test newline-free output, an
+    accepted batch with a lost response, a slow final flush, and an API outage.
+[ ] Re-check the active attempt under the transaction lock for log appends and
+    terminal updates. Stream with a server cursor in stable commit order, use
+    worker timestamps for display, and resume after the last accepted event.
+    Add keepalives, bounded catch-up, a virtualized viewer, and download. Test
+    reconnect, concurrent completion, out-of-order timestamps and large history.
+[ ] Add job names, search across all history, drafts, templates, and copy or
+    resubmit from history. Show queue reasons and readable failure categories
+    for image pull, input, timeout, memory, lease loss and output finalization.
+    Link failures to the attempt, logs and report.
+[ ] Purge logs and outputs after 30 days and monitor purge lag and orphans.
+    Monitor queue wait, fleet eligibility, claim latency, retry and timeout
+    rates, SSE lag, database locks and connections, storage growth and recovery.
+    Export auditable monthly usage for chargeback, accounting for retries and
+    failed attempts.
+[ ] Follow deploy/CAMPUS.md. Pin release images, rehearse migrations against a
+    restored database, and back up the database and artifacts nightly with
+    encrypted off-host copies. Restore to a spare VM with secrets, DNS and lease
+    reconciliation. Load-test one API first. Add replicas only after measuring a
+    bottleneck and testing reaper coordination, shared rate limits, aggregate
+    database connections and SSE recovery during failover.
+
+PILOT ACCEPTANCE
+
+[ ] Record a week of host availability and lab activity. Start with dedicated
+    hosts, then pilot on 4–8 approved PCs before expanding toward 30.
+[ ] Recheck student isolation, admin-only actions, approval and revocation, and
+    audit records. Demonstrate classroom priority, running cancellation, stale
+    attempt fencing and resource limits on real containers.
+[ ] Measure p95 job start at 10 seconds or less with an eligible idle slot,
+    quota and cached image. Measure container start separately from claiming.
+    Measure p95 claim latency below 200 ms with 30 polling hosts at peak log
+    traffic, and at least 99% availability during scheduled lab hours.
+[ ] Verify lost jobs requeue within 25 seconds of the last accepted renewal with
+    a healthy API and database and retries remaining. Confirm a maximum of three
+    attempts for lease loss and terminal failure on timeout or nonzero exit.
+[ ] Verify authorized artifact and report access, 30-day expiry and purge, and
+    a spare-VM restore with RPO of 24 hours or less and RTO of four lab hours or
+    less. Run a job from submission through download after the restore.
+
+References
+  docs/LabComputePool_Improvement_Backlog.md
+  demo_plan.md
+  deploy/CAMPUS.md
+  Assignment2_Lab_Compute_Pool.pdf, especially §4.2 and Appendix B
