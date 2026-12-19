@@ -112,6 +112,7 @@ services:
       JWT_SECRET: local_development_jwt_secret_replace_in_production_please
       JWT_EXPIRES_IN: 15m
       CORS_ORIGIN: http://localhost:5173
+      ARCHIVE_STORAGE_DIR: /var/lib/labpool/archives
       WORKER_TOKEN_PEPPER: *worker-token-pepper
       # Seed accounts, created by the one-off `seed` service below.
       SEED_ADMIN_EMAIL: admin@labpool.local
@@ -127,6 +128,8 @@ services:
       DEV_WORKER_MEM_TOTAL: 16384
     ports:
       - '3000:3000'
+    volumes:
+      - archive-data:/var/lib/labpool/archives
     healthcheck:
       # The readiness probe also verifies the database connection, so a container
       # reported healthy can actually serve requests.
@@ -265,8 +268,10 @@ services:
       # The agent shells out to the Docker CLI; the socket mount below makes the
       # host daemon reachable, so job containers appear as host siblings.
       DOCKER_BIN: docker
+      WORKER_WORKSPACE_DIR: /tmp/labpool-worker-workspaces
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      - /tmp/labpool-worker-workspaces:/tmp/labpool-worker-workspaces
 
   # ---------------------------------------------------------------------------
   # Worker against the real API (opt-in: --profile live)
@@ -300,8 +305,11 @@ services:
       # The agent shells out to the Docker CLI; the socket mount below makes the
       # host daemon reachable, so job containers appear as host siblings.
       DOCKER_BIN: docker
+      WORKER_WORKSPACE_DIR: /tmp/labpool-worker-workspaces
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      - /tmp/labpool-worker-workspaces:/tmp/labpool-worker-workspaces
 
 volumes:
+  archive-data:
   postgres_data:

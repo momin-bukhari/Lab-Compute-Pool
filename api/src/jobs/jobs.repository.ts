@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Image, Job, JobAttempt, JobStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
+import { ResourceNotVisibleException } from '../common/exceptions/domain.exceptions';
 
 /**
  * Database access for jobs.
@@ -19,6 +20,7 @@ export type JobWithRelations = Job & {
   user: { id: string; email: string; displayName: string };
   /** The most recent attempt, when the job has been dispatched at least once. */
   attempts: Array<{ workerId: string }>;
+  archive: { id: string; sizeBytes: number; sha256: string } | null;
 };
 
 /**
@@ -46,6 +48,7 @@ const jobDetailInclude = {
     take: 1,
     select: { workerId: true },
   },
+  archive: { select: { id: true, sizeBytes: true, sha256: true } },
 } satisfies Prisma.JobInclude;
 
 @Injectable()
@@ -90,8 +93,17 @@ export class JobsRepository {
     memoryMb: number;
     timeoutS: number;
     maxAttempts: number;
+    archiveId?: string;
   }): Promise<Job> {
     return this.prisma.$transaction(async (tx) => {
+      if (input.archiveId) {
+        await tx.$queryRaw`SELECT id FROM job_archives WHERE id = ${input.archiveId}::uuid FOR UPDATE`;
+        const archive = await tx.jobArchive.findFirst({
+          where: { id: input.archiveId, ownerId: input.userId, status: 'READY', expiresAt: { gt: new Date() }, jobId: null },
+          select: { id: true },
+        });
+        if (!archive) throw new ResourceNotVisibleException('Archive not found');
+      }
       const job = await tx.job.create({
         data: {
           userId: input.userId,
@@ -104,6 +116,14 @@ export class JobsRepository {
           status: JobStatus.QUEUED,
         },
       });
+
+      if (input.archiveId) {
+        const attached = await tx.jobArchive.updateMany({
+          where: { id: input.archiveId, ownerId: input.userId, status: 'READY', expiresAt: { gt: new Date() }, jobId: null },
+          data: { jobId: job.id },
+        });
+        if (attached.count !== 1) throw new ResourceNotVisibleException('Archive not found');
+      }
 
       await tx.jobEvent.create({
         data: {
@@ -315,6 +335,10 @@ export class JobsRepository {
       });
 
       if (updated.count > 0) {
+        await tx.jobArchive.updateMany({
+          where: { jobId },
+          data: { expiresAt: new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000) },
+        });
         await tx.jobEvent.create({
           data: {
             jobId,

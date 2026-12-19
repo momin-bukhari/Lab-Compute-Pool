@@ -96,6 +96,7 @@ export class WorkersService {
       memory_mb: claim.memoryMb,
       timeout_s: claim.timeoutS,
       lease_expires_at: claim.leaseExpiresAt.toISOString(),
+      ...(claim.inputArchive ? { input_archive: { id: claim.inputArchive.id, size_bytes: claim.inputArchive.sizeBytes, sha256: claim.inputArchive.sha256 } } : {}),
     };
   }
 

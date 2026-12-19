@@ -208,6 +208,22 @@ func (s *Scheduler) executeJob(ctx context.Context, spec api.JobSpec) {
 	log.Printf("scheduler: claimed job %s attempt %d (image %s)",
 		spec.JobID, spec.AttemptNo, spec.Image)
 	s.reporter.Begin(spec.JobID, spec.AttemptNo)
+	if spec.InputArchive != nil {
+		downloader, ok := s.client.(interface { DownloadArchive(api.JobSpec) (string, error) })
+		if !ok {
+			log.Printf("scheduler: archive download unavailable")
+			s.complete(spec, -1, false)
+			return
+		}
+		archivePath, err := downloader.DownloadArchive(spec)
+		if err != nil {
+			log.Printf("scheduler: archive download failed: %v", err)
+			s.complete(spec, -1, false)
+			return
+		}
+		spec.ArchivePath = archivePath
+		defer os.Remove(archivePath)
+	}
 
 	proc, err := s.runner.Start(ctx, spec, s.reporter.Emit)
 	if err != nil {

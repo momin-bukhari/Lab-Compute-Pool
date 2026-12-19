@@ -88,6 +88,12 @@ export class LeaseReaperService {
                 failureReason: 'lease_expired_retries_exhausted',
               },
         });
+        if (!retry) {
+          await tx.jobArchive.updateMany({
+            where: { jobId: lease.job_id },
+            data: { expiresAt: new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000) },
+          });
+        }
       }
 
       await tx.jobLease.delete({ where: { jobId: lease.job_id } });

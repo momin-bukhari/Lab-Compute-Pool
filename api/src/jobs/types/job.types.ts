@@ -29,6 +29,7 @@ export interface JobSummary {
    * worker catalog, which is the same source of truth the attempts table uses.
    */
   worker_id: string | null;
+  input_archive: { id: string; size_bytes: number; sha256: string } | null;
 }
 
 /** One attempt inside a job detail response. */

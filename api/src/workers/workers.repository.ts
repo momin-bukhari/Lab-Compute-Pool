@@ -27,6 +27,9 @@ export interface ClaimCandidate {
   timeout_s: number;
   attempt_count: number;
   max_attempts: number;
+  archive_id: string | null;
+  archive_size_bytes: number | null;
+  archive_sha256: string | null;
 }
 
 /**
@@ -44,6 +47,7 @@ export interface ClaimResult {
   memoryMb: number;
   timeoutS: number;
   leaseExpiresAt: Date;
+  inputArchive?: { id: string; sizeBytes: number; sha256: string };
 }
 
 /**
@@ -189,10 +193,12 @@ export class WorkersRepository {
             j.memory_mb,
             j.timeout_s,
             j.attempt_count,
-            j.max_attempts
+            j.max_attempts,
+            a.id AS archive_id, a.size_bytes AS archive_size_bytes, a.sha256 AS archive_sha256
           FROM jobs j
           INNER JOIN images i ON i.id = j.image_id
           INNER JOIN workers w ON w.id = ${workerId}::uuid
+          LEFT JOIN job_archives a ON a.job_id = j.id
           WHERE j.status = 'QUEUED'
             AND j.attempt_count < j.max_attempts
             AND i.status = 'ALLOWLISTED'
@@ -281,6 +287,7 @@ export class WorkersRepository {
           memoryMb: candidate.memory_mb,
           timeoutS: candidate.timeout_s,
           leaseExpiresAt,
+          ...(candidate.archive_id ? { inputArchive: { id: candidate.archive_id, sizeBytes: candidate.archive_size_bytes!, sha256: candidate.archive_sha256! } } : {}),
         };
       });
     } catch (error) {
@@ -637,6 +644,10 @@ export class WorkersRepository {
           `Completion inconsistency: job update matched ${jobUpdated.count} rows for job ${input.jobId}`,
         );
       }
+      await tx.jobArchive.updateMany({
+        where: { jobId: input.jobId },
+        data: { expiresAt: new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000) },
+      });
 
       // 3. Delete the lease, scoped to this job, worker and attempt. Deleting by
       //    job alone would remove a lease belonging to a different attempt.

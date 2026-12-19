@@ -2,11 +2,12 @@ import { BadRequestException, Injectable, PayloadTooLargeException } from '@nest
 import { ConfigService } from '@nestjs/config';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { rm, rename } from 'node:fs/promises';
+import { copyFile, rm, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import yauzl from 'yauzl';
 import { ArchivesRepository } from './archives.repository';
 import { ArchiveUploadResponse } from './dto/archive-upload.dto';
+import { ensureArchiveStorageDirectory } from './archive-storage';
 
 export const ARCHIVE_MAX_BYTES = 10 * 1024 * 1024;
 const MAX_ENTRIES = 500;
@@ -18,7 +19,7 @@ export class ArchivesService {
   constructor(private readonly repository: ArchivesRepository, private readonly config: ConfigService) {}
 
   async upload(ownerId: string, sourcePath: string): Promise<ArchiveUploadResponse> {
-    const directory = this.config.getOrThrow<string>('ARCHIVE_STORAGE_DIR');
+    const directory = await ensureArchiveStorageDirectory(this.config);
     const storageKey = randomUUID();
     const storedPath = join(directory, storageKey);
     const hash = createHash('sha256');
@@ -32,7 +33,13 @@ export class ArchivesService {
       }
       await validateZip(sourcePath);
       const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
-      await rename(sourcePath, storedPath);
+      try {
+        await rename(sourcePath, storedPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+        await copyFile(sourcePath, storedPath);
+        await rm(sourcePath, { force: true });
+      }
       const archive = await this.repository.createReady({
         ownerId, sizeBytes, sha256: hash.digest('hex'), storageKey, expiresAt,
       });
