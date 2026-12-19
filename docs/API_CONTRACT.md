@@ -272,12 +272,20 @@ or non-RUNNING lease is `409 LEASE_LOST`.
 
 #### Storage, execution and retention
 
-Files live under private `ARCHIVE_STORAGE_DIR`, which is never statically
-served. `JobArchive` stores `owner_id`, `size_bytes`, `sha256`, `storage_key`,
-`status` (`UPLOADING`, `READY`, `EXPIRED`), nullable `job_id` and `expires_at`.
-Incomplete and unattached uploads expire after one hour. Once attached, the
-archive is retained through the job's terminal state and for seven further
-days. A scheduled cleanup removes expired rows and files.
+Files live under private `ARCHIVE_STORAGE_DIR` (default `./storage/archives`),
+which is never statically served. Set this environment variable to a writable,
+persistent directory for deployment; the local Compose API uses
+`/var/lib/labpool/archives` backed by the named `archive-data` volume.
+`JobArchive` stores `owner_id`, `size_bytes`, `sha256`, `storage_key`, `status`
+(`UPLOADING`, `READY`, `EXPIRED`), nullable `job_id` and `expires_at`.
+
+The cleanup sweep runs every five minutes. It deletes stale `UPLOADING` rows
+and their temporary files after one hour, expired unattached archives, and
+expired archives attached to jobs in `SUCCEEDED`, `FAILED` or `CANCELLED`.
+Archives attached to `QUEUED` or `RUNNING` jobs are retained even after their
+expiry timestamp. Attached archives are retained through the job's terminal
+state and for seven further days. Missing files count as already removed; the
+row is still deleted. Cleanup logs the number of rows removed per sweep.
 
 The worker validates checksum and ZIP limits, extracts files into an isolated
 attempt workspace, and runs with that workspace mounted read-only at `/workspace`

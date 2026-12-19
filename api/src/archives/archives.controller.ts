@@ -2,13 +2,13 @@ import { Controller, Post, UploadedFile, UseGuards, UseInterceptors, HttpCode, H
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
 import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from '@nestjs/common';
 import { catchError, Observable, throwError } from 'rxjs';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { AuthenticatedUser } from '../common/types/authenticated-user';
 import { ArchivesService, ARCHIVE_MAX_BYTES } from './archives.service';
+import { ensureArchiveIncomingDirectorySync } from './archive-storage';
 
 @Injectable()
 export class MulterLimitInterceptor implements NestInterceptor {
@@ -29,9 +29,7 @@ export class ArchivesController {
   @UseInterceptors(FileInterceptor('archive', {
     storage: diskStorage({
       destination: (_req, _file, callback) => {
-        const directory = process.env.ARCHIVE_STORAGE_DIR || './storage/archives';
-        mkdirSync(directory, { recursive: true, mode: 0o700 });
-        callback(null, directory);
+        callback(null, ensureArchiveIncomingDirectorySync());
       },
       filename: (_req, _file, callback) => callback(null, `${randomUUID()}.upload`),
     }),
